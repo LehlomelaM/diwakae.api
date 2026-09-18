@@ -1,6 +1,9 @@
 package co.za.diwakae.models;
 
+import co.za.diwakae.enums.Role;
 import jakarta.persistence.*;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -11,6 +14,8 @@ import java.time.Instant;
 @Table(name = "users")
 @Getter
 @Setter
+@Builder 
+@AllArgsConstructor 
 @NoArgsConstructor
 public class User {
 
@@ -24,8 +29,9 @@ public class User {
     @Column(name = "password_hash", nullable = false)
     private String passwordHash;
 
+    @Enumerated(EnumType.STRING)
     @Column(nullable = false)
-    private String role;
+    private Role role;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
