@@ -4,7 +4,6 @@ import co.za.diwakae.enums.Role;
 import co.za.diwakae.models.User;
 import co.za.diwakae.repositories.UserRepository;
 import co.za.diwakae.security.JwtService;
-import co.za.diwakae.services.AuthService;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,18 +13,20 @@ import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
 
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
 class AuthControllerIntegrationTest {
 
     @Autowired
-    private AuthService authService;
+    private WebApplicationContext context;
 
     @Autowired
     private UserRepository userRepository;
@@ -51,10 +52,7 @@ class AuthControllerIntegrationTest {
                 .createdAt(Instant.now())
                 .build());
 
-        mockMvc = MockMvcBuilders
-                .standaloneSetup(new AuthController(authService))
-                .setControllerAdvice(new GlobalExceptionHandler())
-                .build();
+        mockMvc = MockMvcBuilders.webAppContextSetup(context).build();
     }
 
     @Test
@@ -63,13 +61,13 @@ class AuthControllerIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"venue@example.com\",\"password\":\"secret123\"}"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isNotEmpty())
                 .andReturn()
                 .getResponse()
                 .getContentAsString();
 
         String token = JsonPath.read(body, "$.token");
 
-        assertThat(token).isNotBlank();
         assertThat(jwtService.extractEmail(token)).isEqualTo(EMAIL);
         assertThat(jwtService.extractRole(token)).isEqualTo(Role.VENUE.name());
     }
