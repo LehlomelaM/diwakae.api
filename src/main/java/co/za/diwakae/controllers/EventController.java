@@ -1,7 +1,7 @@
 package co.za.diwakae.controllers;
 
 import co.za.diwakae.dto.EventRequest;
-import co.za.diwakae.models.Event;
+import co.za.diwakae.dto.EventResponse;
 import co.za.diwakae.services.EventService;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
@@ -19,12 +19,12 @@ public class EventController {
     }
 
     @PostMapping
-    public ResponseEntity<Event> createEvent(@Valid @RequestBody EventRequest request) {
+    public ResponseEntity<EventResponse> createEvent(@Valid @RequestBody EventRequest request) {
         return ResponseEntity.ok(eventService.createEvent(request));
     }
 
     @GetMapping
-    public ResponseEntity<Page<Event>> getEvents(
+    public ResponseEntity<Page<EventResponse>> getEvents(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
         return ResponseEntity.ok(eventService.getEvents(page, size));
