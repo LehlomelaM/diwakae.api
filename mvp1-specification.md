@@ -96,3 +96,9 @@ P=⌈N/k​⌉
 (Note: ⌈...⌉ represents the ceiling function, meaning you always round up. If N=55 and k=10, then P=6 pages).
 
 Your frontend will pass the current page number to the Spring Boot backend like this: /api/events?page=1&size=10.
+
+
+
+### NOT MVP1 
+
+1. verify email after registration
