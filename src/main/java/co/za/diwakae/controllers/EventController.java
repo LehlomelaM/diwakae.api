@@ -3,6 +3,7 @@ package co.za.diwakae.controllers;
 import co.za.diwakae.dto.EventRequest;
 import co.za.diwakae.models.Event;
 import co.za.diwakae.services.EventService;
+import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -18,7 +19,7 @@ public class EventController {
     }
 
     @PostMapping
-    public ResponseEntity<Event> createEvent(@RequestBody EventRequest request) {
+    public ResponseEntity<Event> createEvent(@Valid @RequestBody EventRequest request) {
         return ResponseEntity.ok(eventService.createEvent(request));
     }
 
