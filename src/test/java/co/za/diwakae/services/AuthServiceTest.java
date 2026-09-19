@@ -2,6 +2,7 @@ package co.za.diwakae.services;
 
 import co.za.diwakae.dto.AuthResponse;
 import co.za.diwakae.dto.LoginRequest;
+import co.za.diwakae.dto.RegisterRequest;
 import co.za.diwakae.enums.Role;
 import co.za.diwakae.models.User;
 import co.za.diwakae.repositories.UserRepository;
@@ -9,17 +10,20 @@ import co.za.diwakae.security.JwtService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.BDDMockito.given;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -86,6 +90,43 @@ class AuthServiceTest {
         assertThatThrownBy(() -> authService.login(new LoginRequest(EMAIL, PASSWORD)))
                 .isInstanceOf(BadCredentialsException.class);
 
+        verify(jwtService, never()).generateToken(any(User.class));
+    }
+
+    // ########### REGISTER ##########################
+    @Test
+    void register_returnsTokenAndPersistsUser() {
+        given(userRepository.existsByEmail(EMAIL)).willReturn(false);
+        given(passwordEncoder.encode(PASSWORD)).willReturn(HASH);
+        given(userRepository.save(any(User.class))).willAnswer(invocation -> invocation.getArgument(0));
+        given(jwtService.generateToken(any(User.class))).willReturn("jwt-token");
+
+        AuthResponse response = authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE));
+
+        assertThat(response.token()).isEqualTo("jwt-token");
+
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
+        verify(userRepository).save(captor.capture());
+
+        User saved = captor.getValue();
+        assertThat(saved.getEmail()).isEqualTo(EMAIL);
+        assertThat(saved.getPasswordHash()).isEqualTo(HASH);
+        assertThat(saved.getRole()).isEqualTo(Role.VENUE);
+        assertThat(saved.getCreatedAt()).isNotNull();
+        assertThat(saved.getId()).isNull();
+
+        verify(jwtService).generateToken(any(User.class));
+    }
+
+    @Test
+    void register_throws409WhenEmailAlreadyExists() {
+        given(userRepository.existsByEmail(EMAIL)).willReturn(true);
+
+        assertThatThrownBy(() -> authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE)))
+                .isInstanceOf(ResponseStatusException.class);
+
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any(User.class));
         verify(jwtService, never()).generateToken(any(User.class));
     }
 }
