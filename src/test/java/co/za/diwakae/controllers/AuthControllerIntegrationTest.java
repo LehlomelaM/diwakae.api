@@ -42,6 +42,7 @@ class AuthControllerIntegrationTest {
 
     private static final String EMAIL = "venue@example.com";
     private static final String PASSWORD = "secret123";
+    private static final String REGISTER_PASSWORD = "Secret123!";
 
     @BeforeEach
     void setUp() {
@@ -93,7 +94,7 @@ class AuthControllerIntegrationTest {
     void register_createsUserAndReturnsToken() throws Exception {
         String body = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"new@example.com\",\"password\":\"secret123\",\"role\":\"USER\"}"))
+                        .content("{\"email\":\"new@example.com\",\"password\":\"Secret123!\",\"role\":\"USER\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.token").isNotEmpty())
                 .andReturn()
@@ -106,14 +107,14 @@ class AuthControllerIntegrationTest {
 
         User registered = userRepository.findByEmail("new@example.com").orElseThrow();
         assertThat(registered.getRole()).isEqualTo(Role.USER);
-        assertThat(passwordEncoder.matches("secret123", registered.getPasswordHash())).isTrue();
+        assertThat(passwordEncoder.matches("Secret123!", registered.getPasswordHash())).isTrue();
     }
 
     @Test
     void register_returns409ForDuplicateEmail() throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"venue@example.com\",\"password\":\"secret123\",\"role\":\"VENUE\"}"))
+                        .content("{\"email\":\"venue@example.com\",\"password\":\"Secret123!\",\"role\":\"VENUE\"}"))
                 .andExpect(status().isConflict());
     }
 
@@ -121,7 +122,7 @@ class AuthControllerIntegrationTest {
     void register_returns400ForInvalidEmail() throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"not-an-email\",\"password\":\"secret123\",\"role\":\"USER\"}"))
+                        .content("{\"email\":\"not-an-email\",\"password\":\"Secret123!\",\"role\":\"USER\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("email")));
     }
@@ -136,10 +137,46 @@ class AuthControllerIntegrationTest {
     }
 
     @Test
+    void register_returns400ForShortPassword() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"new@example.com\",\"password\":\"Short1!\",\"role\":\"USER\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("password")));
+    }
+
+    @Test
+    void register_returns400ForPasswordWithoutUppercase() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"new@example.com\",\"password\":\"secret123!\",\"role\":\"USER\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("password")));
+    }
+
+    @Test
+    void register_returns400ForPasswordWithoutDigit() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"new@example.com\",\"password\":\"SecretPass!\",\"role\":\"USER\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("password")));
+    }
+
+    @Test
+    void register_returns400ForPasswordWithoutSpecialCharacter() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"new@example.com\",\"password\":\"Secret123\",\"role\":\"USER\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("password")));
+    }
+
+    @Test
     void register_returns400ForMissingRole() throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"new@example.com\",\"password\":\"secret123\"}"))
+                        .content("{\"email\":\"new@example.com\",\"password\":\"Secret123!\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("role")));
     }
@@ -148,7 +185,7 @@ class AuthControllerIntegrationTest {
     void register_returns400ForInvalidRole() throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"new@example.com\",\"password\":\"secret123\",\"role\":\"ADMIN\"}"))
+                        .content("{\"email\":\"new@example.com\",\"password\":\"Secret123!\",\"role\":\"ADMIN\"}"))
                 .andExpect(status().isBadRequest());
     }
 
