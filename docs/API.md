@@ -7,7 +7,7 @@ REST API for the MVP1 Event Board. Base URL: `http://localhost:8080`.
 - Content type: `application/json`
 - Authentication: JWT sent as `Authorization: Bearer <token>`
 - Roles: `VENUE` and `USER`
-- Timestamps are ISO 8601 in UTC (`eventDate`)
+- Timestamps are ISO 8601 with the South African Standard Time (SAST) offset, `+02:00` (e.g. `eventDate`: `"2026-10-01T19:00:00+02:00"`)
 - Errors are returned with the appropriate HTTP status (JSON body where applicable)
 
 ## Endpoints
@@ -81,7 +81,7 @@ Request body:
 {
   "title": "Live Jazz Night",
   "description": "An evening of live jazz.",
-  "eventDate": "2026-10-01T19:00:00Z",
+  "eventDate": "2026-10-01T19:00:00+02:00",
   "location": "Cape Town"
 }
 ```
@@ -90,7 +90,7 @@ Responses:
 
 | Status | Meaning | Body |
 |---|---|---|
-| 200 | Created | The `Event` object |
+| 200 | Created | The created event (`id`, `title`, `description`, `eventDate`, `location`, `venueId`, `venueEmail`) |
 | 401 | Missing/invalid token | — |
 | 403 | Not a `VENUE` | — |
 
@@ -115,7 +115,7 @@ Responses:
 
 | Status | Meaning | Body |
 |---|---|---|
-| 200 | Success | Spring `Page<Event>` JSON |
+| 200 | Success | Spring `Page` of event objects (each `id`, `title`, `description`, `eventDate`, `location`, `venueId`, `venueEmail`) |
 
 Pagination: with `N` total events and `size = k`, the number of pages is `P = ceil(N / k)`.
 
