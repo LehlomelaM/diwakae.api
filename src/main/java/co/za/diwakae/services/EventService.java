@@ -35,12 +35,13 @@ public class EventService {
     public EventResponse createEvent(EventRequest request) {
         User venue = currentVenue();
 
-        Event event = new Event();
-        event.setVenue(venue);
-        event.setTitle(request.title());
-        event.setDescription(request.description());
-        event.setEventDate(request.eventDate().withOffsetSameInstant(SAST));
-        event.setLocation(request.location());
+        Event event = Event.builder()
+        .venue(venue)
+        .title(request.title())
+        .description(request.description())
+        .eventDate(request.eventDate().withOffsetSameInstant(SAST))
+        .location(request.location())
+        .build();
 
         return toResponse(eventRepository.save(event));
     }

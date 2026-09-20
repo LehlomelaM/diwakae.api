@@ -13,7 +13,7 @@ Dependencies to inject: `AuthService` → `UserRepository`, `PasswordEncoder`, `
 
 Use `dto/` records for inputs/outputs; don't expose entities in API responses.
 
-## EventService — suggested improvements
+## EventService — suggested improvements (todo)
 
 1. **N+1 query in `getEvents`** — `toResponse` accesses the LAZY `venue`, issuing one query per event. Fetch the venue eagerly via `@EntityGraph(attributePaths = "venue")` or a JPQL `join fetch` in a custom `EventRepository.findAll` query.
 2. **Fragile principal lookup** — `currentVenue()` assumes `authentication.getName()` is the email. Prefer resolving the user by id from the principal, or a `@CurrentUser`/`@AuthenticationPrincipal` helper.
@@ -23,3 +23,4 @@ Use `dto/` records for inputs/outputs; don't expose entities in API responses.
 6. **Magic error strings** — extract to constants or a message bundle.
 7. **Duplicate-event guard** — confirm whether the same venue creating identical events should be rejected.
 8. **Consider MapStruct** — replace the manual `toResponse` mapping with a compile-time mapper (centralize the SAST conversion via `@Named`/`@Context`). Trivial for the current flat 7-field DTO; pays off as more DTOs are added. MapStruct does not fix the N+1 issue (that is repository-layer fetching).
+9. batch job that runs to delete old events
