@@ -1,6 +1,6 @@
 package co.za.diwakae.config;
 
-import co.za.diwakae.security.JwtAuthenticationFilter;
+import co.za.diwakae.auth.JwtAuthenticationFilter;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
