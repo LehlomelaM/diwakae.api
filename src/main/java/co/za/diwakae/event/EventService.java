@@ -8,8 +8,6 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -30,8 +28,8 @@ public class EventService {
     }
 
     @Transactional
-    public EventResponse createEvent(EventRequest request) {
-        User venue = currentVenue();
+    public EventResponse createEvent(EventRequest request, String venueEmail) {
+        User venue = venueByEmail(venueEmail);
 
         Event event = Event.builder()
         .venue(venue)
@@ -50,12 +48,8 @@ public class EventService {
                 .map(this::toResponse);
     }
 
-    private User currentVenue() {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication == null || !authentication.isAuthenticated()) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Not authenticated");
-        }
-        return userRepository.findByEmail(authentication.getName())
+    private User venueByEmail(String venueEmail) {
+        return userRepository.findByEmail(venueEmail)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated venue not found"));
     }
 

@@ -5,6 +5,7 @@ import co.za.diwakae.event.dto.EventResponse;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -18,8 +19,10 @@ public class EventController {
     }
 
     @PostMapping
-    public ResponseEntity<EventResponse> createEvent(@Valid @RequestBody EventRequest request) {
-        return ResponseEntity.ok(eventService.createEvent(request));
+    public ResponseEntity<EventResponse> createEvent(
+            @Valid @RequestBody EventRequest request,
+            @AuthenticationPrincipal String venueEmail) {
+        return ResponseEntity.ok(eventService.createEvent(request, venueEmail));
     }
 
     @GetMapping
