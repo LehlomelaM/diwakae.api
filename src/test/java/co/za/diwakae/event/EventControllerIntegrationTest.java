@@ -1,9 +1,10 @@
 package co.za.diwakae.event;
 
+import co.za.diwakae.auth.JwtService;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
-import co.za.diwakae.auth.JwtService;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
