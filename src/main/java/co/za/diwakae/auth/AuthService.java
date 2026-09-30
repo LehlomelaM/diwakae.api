@@ -5,6 +5,7 @@ import co.za.diwakae.auth.dto.LoginRequest;
 import co.za.diwakae.auth.dto.RegisterRequest;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
