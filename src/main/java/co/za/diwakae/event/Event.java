@@ -1,6 +1,5 @@
 package co.za.diwakae.event;
 
-import co.za.diwakae.user.User;
 import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -9,6 +8,8 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.OffsetDateTime;
+
+import co.za.diwakae.user.User;
 
 @Entity
 @Table(name = "events")
