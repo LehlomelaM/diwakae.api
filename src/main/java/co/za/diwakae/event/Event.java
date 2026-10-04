@@ -9,6 +9,7 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
+import co.za.diwakae.city.City;
 import co.za.diwakae.user.User;
 
 @Entity
@@ -37,6 +38,7 @@ public class Event {
     @Column(name = "event_date", nullable = false)
     private OffsetDateTime eventDate;
 
-    @Column(nullable = false)
-    private String location;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "city_id", nullable = false)
+    private City city;
 }

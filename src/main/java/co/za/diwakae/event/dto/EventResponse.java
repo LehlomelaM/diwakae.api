@@ -7,7 +7,9 @@ public record EventResponse(
         String title,
         String description,
         OffsetDateTime eventDate,
-        String location,
+        Long cityId,
+        String cityName,
         Long venueId,
-        String venueEmail) {
+        String venueEmail,
+        String venueName) {
 }

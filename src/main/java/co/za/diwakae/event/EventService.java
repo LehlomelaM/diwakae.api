@@ -1,5 +1,7 @@
 package co.za.diwakae.event;
 
+import co.za.diwakae.city.City;
+import co.za.diwakae.city.CityRepository;
 import co.za.diwakae.event.dto.EventRequest;
 import co.za.diwakae.event.dto.EventResponse;
 import co.za.diwakae.user.User;
@@ -21,23 +23,26 @@ public class EventService {
 
     private final EventRepository eventRepository;
     private final UserRepository userRepository;
+    private final CityRepository cityRepository;
 
-    public EventService(EventRepository eventRepository, UserRepository userRepository) {
+    public EventService(EventRepository eventRepository, UserRepository userRepository, CityRepository cityRepository) {
         this.eventRepository = eventRepository;
         this.userRepository = userRepository;
+        this.cityRepository = cityRepository;
     }
 
     @Transactional
     public EventResponse createEvent(EventRequest request, String venueEmail) {
         User venue = venueByEmail(venueEmail);
+        City city = cityById(request.cityId());
 
         Event event = Event.builder()
-        .venue(venue)
-        .title(request.title())
-        .description(request.description())
-        .eventDate(request.eventDate().withOffsetSameInstant(SAST))
-        .location(request.location())
-        .build();
+                .venue(venue)
+                .title(request.title())
+                .description(request.description())
+                .eventDate(request.eventDate().withOffsetSameInstant(SAST))
+                .city(city)
+                .build();
 
         return toResponse(eventRepository.save(event));
     }
@@ -53,15 +58,23 @@ public class EventService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated venue not found"));
     }
 
+    private City cityById(Long cityId) {
+        return cityRepository.findById(cityId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown city id: " + cityId));
+    }
+
     private EventResponse toResponse(Event event) {
         User venue = event.getVenue();
+        City city = event.getCity();
         return new EventResponse(
                 event.getId(),
                 event.getTitle(),
                 event.getDescription(),
                 event.getEventDate().withOffsetSameInstant(SAST),
-                event.getLocation(),
+                city.getId(),
+                city.getName(),
                 venue.getId(),
-                venue.getEmail());
+                venue.getEmail(),
+                venue.getName());
     }
 }

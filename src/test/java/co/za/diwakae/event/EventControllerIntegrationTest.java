@@ -1,6 +1,8 @@
 package co.za.diwakae.event;
 
 import co.za.diwakae.auth.JwtService;
+import co.za.diwakae.city.City;
+import co.za.diwakae.city.CityRepository;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
@@ -42,6 +44,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ExtendWith(RestDocumentationExtension.class)
 class EventControllerIntegrationTest {
 
+    private static final String VENUE_NAME = "The Venue";
+
     private static final FieldDescriptor[] ERROR_RESPONSE = new FieldDescriptor[] {
             fieldWithPath("timestamp").description("ISO 8601 instant the error occurred"),
             fieldWithPath("status").description("HTTP status code"),
@@ -62,6 +66,9 @@ class EventControllerIntegrationTest {
     private EventRepository eventRepository;
 
     @Autowired
+    private CityRepository cityRepository;
+
+    @Autowired
     private PasswordEncoder passwordEncoder;
 
     private MockMvc mockMvc;
@@ -69,18 +76,23 @@ class EventControllerIntegrationTest {
     private String venueToken;
     private String userToken;
     private User venue;
+    private City city;
 
     @BeforeEach
     void setUp(RestDocumentationContextProvider restDocumentation) {
         eventRepository.deleteAll();
+        cityRepository.deleteAll();
         userRepository.deleteAll();
 
         venue = userRepository.save(User.builder()
                 .email("venue@example.com")
+                .name(VENUE_NAME)
                 .passwordHash(passwordEncoder.encode("secret123"))
                 .role(Role.VENUE)
                 .createdAt(Instant.now())
                 .build());
+
+        city = cityRepository.save(City.builder().name("Cape Town").build());
 
         venueToken = token(Role.VENUE, "venue@example.com");
         userToken = token(Role.USER, "user@example.com");
@@ -103,7 +115,7 @@ class EventControllerIntegrationTest {
         Event event = new Event();
         event.setVenue(venue);
         event.setTitle(title);
-        event.setLocation("Cape Town");
+        event.setCity(city);
         event.setEventDate(OffsetDateTime.parse(eventDate));
         return event;
     }
@@ -113,20 +125,20 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"\",\"location\":\"Cape Town\",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("title")))
                 .andDo(document("events-create-validation", responseFields(ERROR_RESPONSE)));
     }
 
     @Test
-    void createEvent_returns400ForBlankLocation() throws Exception {
+    void createEvent_returns400ForMissingCityId() throws Exception {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"location\":\" \",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Jazz Night\",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value(containsString("location")));
+                .andExpect(jsonPath("$.message").value(containsString("cityId")));
     }
 
     @Test
@@ -134,16 +146,27 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"location\":\"Cape Town\"}"))
+                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":" + city.getId() + "}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("eventDate")));
+    }
+
+    @Test
+    void createEvent_returns400ForUnknownCity() throws Exception {
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":999999,\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("Unknown city")))
+                .andDo(document("events-create-unknown-city", responseFields(ERROR_RESPONSE)));
     }
 
     @Test
     void createEvent_returns401ForMissingToken() throws Exception {
         mockMvc.perform(post("/api/events")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"location\":\"Cape Town\",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isUnauthorized())
                 .andDo(document("events-create-unauthorized"));
     }
@@ -153,7 +176,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer("not-a-jwt"))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"location\":\"Cape Town\",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isUnauthorized());
     }
 
@@ -162,7 +185,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(userToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"location\":\"Cape Town\",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isForbidden())
                 .andDo(document("events-create-forbidden"));
     }
@@ -172,29 +195,33 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"description\":\"An evening of live jazz.\",\"location\":\"Cape Town\",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Jazz Night\",\"description\":\"An evening of live jazz.\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").isNumber())
                 .andExpect(jsonPath("$.title").value("Live Jazz Night"))
                 .andExpect(jsonPath("$.description").value("An evening of live jazz."))
-                .andExpect(jsonPath("$.location").value("Cape Town"))
+                .andExpect(jsonPath("$.cityId").value(city.getId().intValue()))
+                .andExpect(jsonPath("$.cityName").value("Cape Town"))
                 .andExpect(jsonPath("$.eventDate").value("2026-10-01T19:00:00+02:00"))
                 .andExpect(jsonPath("$.venueId").isNumber())
                 .andExpect(jsonPath("$.venueEmail").value("venue@example.com"))
+                .andExpect(jsonPath("$.venueName").value(VENUE_NAME))
                 .andDo(document("events-create-success",
                         requestFields(
                                 fieldWithPath("title").description("Event title"),
                                 fieldWithPath("description").description("Optional event description").optional(),
                                 fieldWithPath("eventDate").description("ISO 8601 offset date-time; normalized to SAST `+02:00`"),
-                                fieldWithPath("location").description("Event location")),
+                                fieldWithPath("cityId").description("Identifier of the city where the event takes place")),
                         responseFields(
                                 fieldWithPath("id").description("Auto-increment event identifier"),
                                 fieldWithPath("title").description("Event title"),
                                 fieldWithPath("description").description("Event description (may be null)").optional(),
                                 fieldWithPath("eventDate").description("Event date normalized to SAST `+02:00`"),
-                                fieldWithPath("location").description("Event location"),
+                                fieldWithPath("cityId").description("Identifier of the event city"),
+                                fieldWithPath("cityName").description("Name of the event city"),
                                 fieldWithPath("venueId").description("Identifier of the owning venue"),
-                                fieldWithPath("venueEmail").description("Email of the owning venue"))));
+                                fieldWithPath("venueEmail").description("Email of the owning venue"),
+                                fieldWithPath("venueName").description("Display name of the owning venue (may be null)"))));
     }
 
     @Test
@@ -202,7 +229,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"location\":\"Cape Town\",\"eventDate\":\"2026-10-01T17:00:00Z\"}"))
+                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T17:00:00Z\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.eventDate").value("2026-10-01T19:00:00+02:00"));
     }
@@ -217,6 +244,9 @@ class EventControllerIntegrationTest {
                 .andExpect(jsonPath("$.totalElements").value(2))
                 .andExpect(jsonPath("$.content[0].title").value("Earlier Event"))
                 .andExpect(jsonPath("$.content[0].eventDate").value("2026-10-01T19:00:00+02:00"))
+                .andExpect(jsonPath("$.content[0].cityId").value(city.getId().intValue()))
+                .andExpect(jsonPath("$.content[0].cityName").value("Cape Town"))
+                .andExpect(jsonPath("$.content[0].venueName").value(VENUE_NAME))
                 .andExpect(jsonPath("$.content[1].title").value("Later Event"))
                 .andExpect(jsonPath("$.content[1].eventDate").value("2026-10-02T19:00:00+02:00"))
                 .andDo(document("events-list-success",
@@ -228,9 +258,11 @@ class EventControllerIntegrationTest {
                                 fieldWithPath("content[].title").description("Event title"),
                                 fieldWithPath("content[].description").description("Event description (may be null)").optional(),
                                 fieldWithPath("content[].eventDate").description("Event date normalized to SAST `+02:00`"),
-                                fieldWithPath("content[].location").description("Event location"),
+                                fieldWithPath("content[].cityId").description("Identifier of the event city"),
+                                fieldWithPath("content[].cityName").description("Name of the event city"),
                                 fieldWithPath("content[].venueId").description("Identifier of the owning venue"),
                                 fieldWithPath("content[].venueEmail").description("Email of the owning venue"),
+                                fieldWithPath("content[].venueName").description("Display name of the owning venue (may be null)"),
                                 fieldWithPath("totalElements").description("Total number of events"),
                                 fieldWithPath("totalPages").description("Total number of pages"),
                                 fieldWithPath("number").description("Current zero-based page number"),

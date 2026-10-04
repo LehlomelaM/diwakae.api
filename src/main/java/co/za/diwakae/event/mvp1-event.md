@@ -9,6 +9,10 @@ Every item cites its source; nothing here is a new requirement. The checklist be
 hold for MVP1 — verify it, don't just skim it. Suggestions that are *not* spec requirements live
 separately in `suggestion.md` (project root).
 
+> **Note:** The City model **is the current MVP1 model**: `events.city_id` references `cities.id`, and
+> create-event carries `cityId`. `mvp1-specification.md` has been updated to match, so this document
+> and the project spec are now consistent on cities.
+
 Sources: `mvp1-specification.md`, `src/docs/API.md`.
 
 ## Scope
@@ -17,6 +21,14 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`.
 - `models/Event.java` — event database blueprint (`mvp1-specification.md:54`).
 - `repositories/EventRepository.java` — database interaction (`mvp1-specification.md:57`).
 - `services/EventService.java` — event business logic (`mvp1-specification.md:60`).
+
+## `cities` table
+
+(`src/docs/API.md` — replaces the earlier `location` requirement in `mvp1-specification.md:34`)
+
+- [ ] `id` — primary key (identity).
+- [ ] `name` — string, unique.
+- [ ] The cities loaded on startup are `Cape Town`, `Johannesburg`, `Durban`, `Pretoria`.
 
 ## `events` table
 
@@ -27,15 +39,17 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`.
 - [ ] `title` — string.
 - [ ] `description` — text.
 - [ ] `event_date` — timestamp in UTC.
-- [ ] `location` — string.
+- [ ] `city_id` — foreign key pointing to `cities.id`; replaces the earlier `location` requirement
+      (`src/docs/API.md`).
 
 ## Create event
 
 `POST /api/events` — a protected route: only a logged-in `VENUE` can create an event
-(`mvp1-specification.md:67`). Venue actions: create an event (Title, description, date, location)
-(`mvp1-specification.md:11`).
+(`mvp1-specification.md:67`). Venue actions: create an event (Title, description, date, city)
+(`src/docs/API.md`; replaces the earlier `location` requirement in `mvp1-specification.md:11`).
 
-- [ ] Request body: `title`, `description`, `eventDate`, `location` (`src/docs/API.md`).
+- [ ] Request body: `title`, `description`, `eventDate`, `cityId` (`src/docs/API.md`).
+- [ ] `cityId` must reference an existing city; an unknown id returns `400` (`src/docs/API.md`).
 - [ ] Success returns `200` with the created event (`src/docs/API.md`).
 - [ ] Missing/invalid token returns `401` (`src/docs/API.md`).
 - [ ] Not a `VENUE` returns `403` (`src/docs/API.md`).
@@ -51,8 +65,8 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`.
 
 ## Response fields
 
-- [ ] Each event carries `id`, `title`, `description`, `eventDate`, `location`, `venueId`,
-      `venueEmail` (`src/docs/API.md`).
+- [ ] Each event carries `id`, `title`, `description`, `eventDate`, `cityId`, `cityName`, `venueId`,
+      `venueEmail`, `venueName` (`src/docs/API.md`). `venueName` is the venue's registered `name`.
 
 ## Timestamps
 
