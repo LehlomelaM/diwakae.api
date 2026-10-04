@@ -1,6 +1,7 @@
 package co.za.diwakae.auth.dto;
 
 import co.za.diwakae.user.Role;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -14,5 +15,11 @@ public record RegisterRequest(
         @Pattern(regexp = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[^A-Za-z\\d]).+$",
                 message = "must be 8-64 characters and contain uppercase, lowercase, digit, and special character")
         String password,
-        @NotNull Role role) {
+        @NotNull Role role,
+        String name) {
+
+    @AssertTrue(message = "name is required for VENUE accounts")
+    public boolean isNameValidForRole() {
+        return role != Role.VENUE || (name != null && !name.isBlank());
+    }
 }
