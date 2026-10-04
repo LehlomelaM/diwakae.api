@@ -2,6 +2,7 @@ plugins {
 	id 'java'
 	id 'org.springframework.boot' version '4.1.1'
 	id 'io.spring.dependency-management' version '1.1.7'
+	id 'org.asciidoctor.jvm.convert.classic' version '5.0.2'
 }
 
 group = 'co.za.diwakae'
@@ -21,6 +22,7 @@ configurations {
 	mockitoAgent {
 		transitive = false
 	}
+	asciidoctorExt
 }
 
 dependencies {
@@ -42,14 +44,28 @@ dependencies {
 	
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
 	testImplementation 'org.springframework.security:spring-security-test'
+	testImplementation 'org.springframework.restdocs:spring-restdocs-mockmvc:4.0.1'
 	testCompileOnly 'org.projectlombok:lombok'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 	testAnnotationProcessor 'org.projectlombok:lombok'
 
+	asciidoctorExt 'org.springframework.restdocs:spring-restdocs-asciidoctor:4.0.1'
+
 	mockitoAgent 'org.mockito:mockito-core'
+}
+
+ext {
+	snippetsDir = file('build/generated-snippets')
 }
 
 tasks.named('test') {
 	useJUnitPlatform()
 	jvmArgs += "-javaagent:${configurations.mockitoAgent.asPath}"
+	outputs.dir snippetsDir
+}
+
+asciidoctor {
+	configurations 'asciidoctorExt'
+	inputs.dir snippetsDir
+	dependsOn tasks.named('test')
 }
