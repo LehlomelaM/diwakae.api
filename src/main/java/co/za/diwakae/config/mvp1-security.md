@@ -32,6 +32,7 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`, `src/docs/TECHNOLOGIES.md`.
 - [ ] `POST /api/events` is a protected route: only a logged-in `VENUE` can create an event
       (`mvp1-specification.md:67`).
 - [ ] `GET /api/events` is a public route (`mvp1-specification.md:68`).
+- [ ] `GET /api/cities` is a public route (`mvp1-specification.md:75`).
 
 ## Authentication mechanism
 
