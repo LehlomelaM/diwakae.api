@@ -8,7 +8,7 @@ Every item cites its source; nothing here is a new requirement. The checklist be
 hold for MVP1 — verify it, don't just skim it. Suggestions that are *not* spec requirements live
 separately in `suggestion.md` (project root).
 
-Sources: `mvp1-specification.md`, `docs/API.md`.
+Sources: `mvp1-specification.md`, `src/docs/API.md`.
 
 ## Scope
 
@@ -27,4 +27,4 @@ Sources: `mvp1-specification.md`, `docs/API.md`.
 
 ## Response exposure
 
-- [ ] `passwordHash` is internal only and is never returned by the API (`docs/API.md:126`).
+- [ ] `passwordHash` is internal only and is never returned by the API (`src/docs/API.md`).

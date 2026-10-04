@@ -8,7 +8,7 @@ project spec. Every item cites its source; nothing here is a new requirement. Th
 is what must hold for MVP1 — verify it, don't just skim it. Suggestions that are *not* spec
 requirements live separately in `suggestion.md` (project root).
 
-Sources: `mvp1-specification.md`, `docs/API.md`, `docs/TECHNOLOGIES.md`.
+Sources: `mvp1-specification.md`, `src/docs/API.md`, `src/docs/TECHNOLOGIES.md`.
 
 ## Toolchain / docs version
 
@@ -23,7 +23,7 @@ Sources: `mvp1-specification.md`, `docs/API.md`, `docs/TECHNOLOGIES.md`.
 
 ## Roles
 
-- [ ] Two roles exist: `VENUE` and `USER` (`docs/API.md:9`, `mvp1-specification.md:24`).
+- [ ] Two roles exist: `VENUE` and `USER` (`src/docs/API.md`, `mvp1-specification.md:24`).
 
 ## Endpoint access rules
 
@@ -35,13 +35,13 @@ Sources: `mvp1-specification.md`, `docs/API.md`, `docs/TECHNOLOGIES.md`.
 
 ## Authentication mechanism
 
-- [ ] JWT is sent as `Authorization: Bearer <token>` (`docs/API.md:8`).
-- [ ] JWT tokens are handled with jjwt (`docs/TECHNOLOGIES.md:14`).
+- [ ] JWT is sent as `Authorization: Bearer <token>` (`src/docs/API.md`).
+- [ ] JWT tokens are handled with jjwt (`src/docs/TECHNOLOGIES.md`).
 
 ## Status codes
 
-- [ ] Missing/invalid token returns `401` (`docs/API.md:94`).
-- [ ] A non-`VENUE` attempting to create an event returns `403` (`docs/API.md:95`).
+- [ ] Missing/invalid token returns `401` (`src/docs/API.md`).
+- [ ] A non-`VENUE` attempting to create an event returns `403` (`src/docs/API.md`).
 
 ## CORS
 
@@ -62,4 +62,4 @@ Sources: `mvp1-specification.md`, `docs/API.md`, `docs/TECHNOLOGIES.md`.
 
 ## AI note
 
-- The `React` dev server proxies `/api` to the backend (`docs/API.md:127`).
+- The `React` dev server proxies `/api` to the backend (`src/docs/API.md`).

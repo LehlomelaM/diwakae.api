@@ -8,33 +8,33 @@ the project spec. Every item cites its source; nothing here is a new requirement
 below is what must hold for MVP1 — verify it, don't just skim it. Suggestions that are *not* spec
 requirements live separately in `suggestion.md` (project root).
 
-Sources: `mvp1-specification.md`, `docs/API.md`, `docs/TECHNOLOGIES.md`.
+Sources: `mvp1-specification.md`, `src/docs/API.md`, `src/docs/TECHNOLOGIES.md`.
 
 ## Error contract
 
 - [ ] Errors are returned with the appropriate HTTP status (JSON body where applicable)
-      (`docs/API.md:11`).
-- [ ] `400` — validation error (`docs/API.md:39`).
-- [ ] `409` — email already registered (`docs/API.md:38`).
-- [ ] `401` — invalid credentials (`docs/API.md:65`); missing/invalid token (`docs/API.md:94`).
-- [ ] `403` — not a `VENUE` (`docs/API.md:95`).
+      (`src/docs/API.md`).
+- [ ] `400` — validation error (`src/docs/API.md`).
+- [ ] `409` — email already registered (`src/docs/API.md`).
+- [ ] `401` — invalid credentials (`src/docs/API.md`).
+- [ ] `403` — not a `VENUE` (`src/docs/API.md`).
 
 ## Conventions
 
-- [ ] Content type is `application/json` (`docs/API.md:7`).
-- [ ] Authentication is JWT sent as `Authorization: Bearer <token>` (`docs/API.md:8`).
-- [ ] Roles are `VENUE` and `USER` (`docs/API.md:9`).
+- [ ] Content type is `application/json` (`src/docs/API.md`).
+- [ ] Authentication is JWT sent as `Authorization: Bearer <token>` (`src/docs/API.md`).
+- [ ] Roles are `VENUE` and `USER` (`src/docs/API.md`).
 
 ## Shapes
 
 - [ ] `dto/` records define request/response shapes; `models/` are the DB entities
-      (`docs/API.md:128`).
+      (`src/docs/API.md`).
 
-## Stack (from `docs/TECHNOLOGIES.md`)
+## Stack (from `src/docs/TECHNOLOGIES.md`)
 
-- [ ] Java 21 LTS (`docs/TECHNOLOGIES.md:9`).
+- [ ] Java 21 LTS (`src/docs/TECHNOLOGIES.md`).
 - [ ] Spring Boot 4.1.1 with Web, Data JPA, Security, Validation starters
-      (`docs/TECHNOLOGIES.md:10`).
-- [ ] Gradle run via the wrapper (`./gradlew`) (`docs/TECHNOLOGIES.md:11`).
-- [ ] H2 for development; PostgreSQL is the production target (`docs/TECHNOLOGIES.md:13,26-43`).
-- [ ] Lombok for boilerplate reduction (`docs/TECHNOLOGIES.md:16`).
+      (`src/docs/TECHNOLOGIES.md`).
+- [ ] Gradle run via the wrapper (`./gradlew`) (`src/docs/TECHNOLOGIES.md`).
+- [ ] H2 for development; PostgreSQL is the production target (`src/docs/TECHNOLOGIES.md`).
+- [ ] Lombok for boilerplate reduction (`src/docs/TECHNOLOGIES.md`).
