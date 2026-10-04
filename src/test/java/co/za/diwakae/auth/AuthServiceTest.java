@@ -6,6 +6,7 @@ import co.za.diwakae.auth.dto.RegisterRequest;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;

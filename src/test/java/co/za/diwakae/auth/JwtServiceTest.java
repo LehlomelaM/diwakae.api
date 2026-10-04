@@ -1,8 +1,9 @@
 package co.za.diwakae.auth;
 
+import org.junit.jupiter.api.Test;
+
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
-import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
