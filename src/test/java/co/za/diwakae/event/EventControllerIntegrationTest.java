@@ -112,10 +112,14 @@ class EventControllerIntegrationTest {
     }
 
     private Event event(String title, String eventDate) {
+        return event(title, eventDate, city);
+    }
+
+    private Event event(String title, String eventDate, City eventCity) {
         Event event = new Event();
         event.setVenue(venue);
         event.setTitle(title);
-        event.setCity(city);
+        event.setCity(eventCity);
         event.setEventDate(OffsetDateTime.parse(eventDate));
         return event;
     }
@@ -242,6 +246,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(get("/api/events?page=0&size=10"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(1))
                 .andExpect(jsonPath("$.content[0].title").value("Earlier Event"))
                 .andExpect(jsonPath("$.content[0].eventDate").value("2026-10-01T19:00:00+02:00"))
                 .andExpect(jsonPath("$.content[0].cityId").value(city.getId().intValue()))
@@ -252,7 +257,8 @@ class EventControllerIntegrationTest {
                 .andDo(document("events-list-success",
                         queryParameters(
                                 parameterWithName("page").description("Zero-based page number (default 0)").optional(),
-                                parameterWithName("size").description("Events per page (default 10)").optional()),
+                                parameterWithName("size").description("Events per page (default 10)").optional(),
+                                parameterWithName("cityId").description("Optional `Long` city identifier; when present only events in that city are returned").optional()),
                         relaxedResponseFields(
                                 fieldWithPath("content[].id").description("Auto-increment event identifier"),
                                 fieldWithPath("content[].title").description("Event title"),
@@ -267,5 +273,53 @@ class EventControllerIntegrationTest {
                                 fieldWithPath("totalPages").description("Total number of pages"),
                                 fieldWithPath("number").description("Current zero-based page number"),
                                 fieldWithPath("size").description("Page size"))));
+    }
+
+    @Test
+    void getEvents_filtersByCityIdAndComputesTotalsOverFilteredSet() throws Exception {
+        City durban = cityRepository.save(City.builder().name("Durban").build());
+        eventRepository.save(event("Cape Town One", "2026-10-01T19:00:00+02:00"));
+        eventRepository.save(event("Cape Town Two", "2026-10-02T19:00:00+02:00"));
+        eventRepository.save(event("Durban One", "2026-10-03T19:00:00+02:00", durban));
+        eventRepository.save(event("Durban Two", "2026-10-04T19:00:00+02:00", durban));
+
+        mockMvc.perform(get("/api/events?page=0&size=1&cityId=" + durban.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].title").value("Durban One"))
+                .andExpect(jsonPath("$.content[0].cityId").value(durban.getId().intValue()))
+                .andExpect(jsonPath("$.content[0].cityName").value("Durban"))
+                .andDo(document("events-list-filtered-by-city",
+                        queryParameters(
+                                parameterWithName("page").description("Zero-based page number (default 0)").optional(),
+                                parameterWithName("size").description("Events per page (default 10)").optional(),
+                                parameterWithName("cityId").description("Optional `Long` city identifier; when present only events in that city are returned").optional()),
+                        relaxedResponseFields(
+                                fieldWithPath("content[].id").description("Auto-increment event identifier"),
+                                fieldWithPath("content[].title").description("Event title"),
+                                fieldWithPath("content[].description").description("Event description (may be null)").optional(),
+                                fieldWithPath("content[].eventDate").description("Event date normalized to SAST `+02:00`"),
+                                fieldWithPath("content[].cityId").description("Identifier of the event city"),
+                                fieldWithPath("content[].cityName").description("Name of the event city"),
+                                fieldWithPath("content[].venueId").description("Identifier of the owning venue"),
+                                fieldWithPath("content[].venueEmail").description("Email of the owning venue"),
+                                fieldWithPath("content[].venueName").description("Display name of the owning venue (may be null)"),
+                                fieldWithPath("totalElements").description("Total number of events matching the filter"),
+                                fieldWithPath("totalPages").description("Total number of pages in the filtered set"),
+                                fieldWithPath("number").description("Current zero-based page number"),
+                                fieldWithPath("size").description("Page size"))));
+    }
+
+    @Test
+    void getEvents_withUnknownCityIdReturnsEmptyPage() throws Exception {
+        eventRepository.save(event("Cape Town One", "2026-10-01T19:00:00+02:00"));
+
+        mockMvc.perform(get("/api/events?page=0&size=10&cityId=999999"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0))
+                .andExpect(jsonPath("$.totalPages").value(0))
+                .andExpect(jsonPath("$.content.length()").value(0));
     }
 }

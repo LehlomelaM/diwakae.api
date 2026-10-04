@@ -28,7 +28,8 @@ public class EventController {
     @GetMapping
     public ResponseEntity<Page<EventResponse>> getEvents(
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size) {
-        return ResponseEntity.ok(eventService.getEvents(page, size));
+            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(required = false) Long cityId) {
+        return ResponseEntity.ok(eventService.getEvents(page, size, cityId));
     }
 }

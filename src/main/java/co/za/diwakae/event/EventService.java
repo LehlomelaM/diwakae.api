@@ -48,9 +48,12 @@ public class EventService {
     }
 
     @Transactional(readOnly = true)
-    public Page<EventResponse> getEvents(int page, int size) {
-        return eventRepository.findAll(PageRequest.of(page, size, Sort.by("eventDate").ascending()))
-                .map(this::toResponse);
+    public Page<EventResponse> getEvents(int page, int size, Long cityId) {
+        PageRequest pageRequest = PageRequest.of(page, size, Sort.by("eventDate").ascending());
+        Page<Event> events = cityId == null
+                ? eventRepository.findAll(pageRequest)
+                : eventRepository.findByCityId(cityId, pageRequest);
+        return events.map(this::toResponse);
     }
 
     private User venueByEmail(String venueEmail) {

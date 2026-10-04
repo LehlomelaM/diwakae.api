@@ -10,4 +10,7 @@ public interface EventRepository extends JpaRepository<Event, Long> {
     @Override
     @EntityGraph(attributePaths = {"venue", "city"})
     Page<Event> findAll(Pageable pageable);
+
+    @EntityGraph(attributePaths = {"venue", "city"})
+    Page<Event> findByCityId(Long cityId, Pageable pageable);
 }

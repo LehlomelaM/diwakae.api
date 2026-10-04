@@ -18,6 +18,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -28,6 +29,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -138,7 +140,7 @@ class EventServiceTest {
         Page<Event> page = new PageImpl<>(List.of(event), PageRequest.of(0, 10), 1);
         given(eventRepository.findAll(any(Pageable.class))).willReturn(page);
 
-        Page<EventResponse> response = eventService.getEvents(0, 10);
+        Page<EventResponse> response = eventService.getEvents(0, 10, null);
 
         assertThat(response.getTotalElements()).isEqualTo(1);
         EventResponse mapped = response.getContent().get(0);
@@ -148,5 +150,32 @@ class EventServiceTest {
         assertThat(mapped.cityName()).isEqualTo("Cape Town");
         assertThat(mapped.venueEmail()).isEqualTo(VENUE_EMAIL);
         assertThat(mapped.venueName()).isEqualTo(VENUE_NAME);
+        verify(eventRepository, never()).findByCityId(any(), any(Pageable.class));
+    }
+
+    @Test
+    void getEvents_withCityId_usesFilteredQueryAndKeepsTotalsFromFilter() {
+        Event event = Event.builder()
+                .id(42L)
+                .venue(venue())
+                .city(city())
+                .title("Live Jazz Night")
+                .eventDate(OffsetDateTime.parse("2026-10-01T19:00:00+02:00"))
+                .build();
+        Page<Event> page = new PageImpl<>(List.of(event), PageRequest.of(0, 1), 5);
+        given(eventRepository.findByCityId(eq(7L), any(Pageable.class))).willReturn(page);
+
+        Page<EventResponse> response = eventService.getEvents(0, 1, 7L);
+
+        assertThat(response.getTotalElements()).isEqualTo(5);
+        assertThat(response.getTotalPages()).isEqualTo(5);
+        assertThat(response.getContent()).hasSize(1);
+        assertThat(response.getContent().get(0).cityId()).isEqualTo(7L);
+
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(eventRepository).findByCityId(eq(7L), pageableCaptor.capture());
+        assertThat(pageableCaptor.getValue().getSort().getOrderFor("eventDate").getDirection())
+                .isEqualTo(Sort.Direction.ASC);
+        verify(eventRepository, never()).findAll(any(Pageable.class));
     }
 }
