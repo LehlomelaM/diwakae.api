@@ -13,7 +13,7 @@ import co.za.diwakae.city.City;
 import co.za.diwakae.user.User;
 
 @Entity
-@Table(name = "events")
+@Table(name = "events", indexes = @Index(name = "idx_events_city_id", columnList = "city_id"))
 @Getter
 @Setter
 @Builder 
