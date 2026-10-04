@@ -129,14 +129,15 @@ class AuthControllerIntegrationTest {
     void register_createsUserAndReturnsToken() throws Exception {
         String body = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"new@example.com\",\"password\":\"Secret123!\",\"role\":\"USER\"}"))
+                        .content("{\"email\":\"new@example.com\",\"password\":\"Secret123!\",\"role\":\"USER\",\"name\":\"New User\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.token").isNotEmpty())
                 .andDo(document("auth-register-success",
                         requestFields(
                                 fieldWithPath("email").description("Email address for the new account"),
                                 fieldWithPath("password").description("8-64 characters with uppercase, lowercase, digit, and special character"),
-                                fieldWithPath("role").description("Either `VENUE` or `USER`")),
+                                fieldWithPath("role").description("Either `VENUE` or `USER`"),
+                                fieldWithPath("name").description("Display name; required for `VENUE` accounts, optional for `USER` accounts").optional()),
                         responseFields(TOKEN_RESPONSE)))
                 .andReturn()
                 .getResponse()
@@ -148,14 +149,50 @@ class AuthControllerIntegrationTest {
 
         User registered = userRepository.findByEmail("new@example.com").orElseThrow();
         assertThat(registered.getRole()).isEqualTo(Role.USER);
+        assertThat(registered.getName()).isEqualTo("New User");
         assertThat(passwordEncoder.matches("Secret123!", registered.getPasswordHash())).isTrue();
+    }
+
+    @Test
+    void register_allowsUserWithoutName() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"plainuser@example.com\",\"password\":\"Secret123!\",\"role\":\"USER\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isNotEmpty());
+
+        User registered = userRepository.findByEmail("plainuser@example.com").orElseThrow();
+        assertThat(registered.getRole()).isEqualTo(Role.USER);
+        assertThat(registered.getName()).isNull();
+    }
+
+    @Test
+    void register_returns400ForVenueWithoutName() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"newvenue@example.com\",\"password\":\"Secret123!\",\"role\":\"VENUE\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("name")));
+
+        assertThat(userRepository.findByEmail("newvenue@example.com")).isEmpty();
+    }
+
+    @Test
+    void register_returns400ForVenueWithBlankName() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"blankvenue@example.com\",\"password\":\"Secret123!\",\"role\":\"VENUE\",\"name\":\"   \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("name")));
+
+        assertThat(userRepository.findByEmail("blankvenue@example.com")).isEmpty();
     }
 
     @Test
     void register_returns409ForDuplicateEmail() throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"venue@example.com\",\"password\":\"Secret123!\",\"role\":\"VENUE\"}"))
+                        .content("{\"email\":\"venue@example.com\",\"password\":\"Secret123!\",\"role\":\"VENUE\",\"name\":\"The Venue\"}"))
                 .andExpect(status().isConflict())
                 .andDo(document("auth-register-duplicate", responseFields(ERROR_RESPONSE)));
     }

@@ -43,6 +43,7 @@ class AuthServiceTest {
 
     private static final String EMAIL = "venue@example.com";
     private static final String PASSWORD = "secret123";
+    private static final String NAME = "The Venue";
     private static final String HASH = "$2a$10$hashedpassword";
 
     @BeforeEach
@@ -101,7 +102,7 @@ class AuthServiceTest {
         given(userRepository.save(any(User.class))).willAnswer(invocation -> invocation.getArgument(0));
         given(jwtService.generateToken(any(User.class))).willReturn("jwt-token");
 
-        AuthResponse response = authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE));
+        AuthResponse response = authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME));
 
         assertThat(response.token()).isEqualTo("jwt-token");
 
@@ -110,6 +111,7 @@ class AuthServiceTest {
 
         User saved = captor.getValue();
         assertThat(saved.getEmail()).isEqualTo(EMAIL);
+        assertThat(saved.getName()).isEqualTo(NAME);
         assertThat(saved.getPasswordHash()).isEqualTo(HASH);
         assertThat(saved.getRole()).isEqualTo(Role.VENUE);
         assertThat(saved.getCreatedAt()).isNotNull();
@@ -119,10 +121,27 @@ class AuthServiceTest {
     }
 
     @Test
+    void register_persistsNullNameForUserWithoutName() {
+        given(userRepository.existsByEmail(EMAIL)).willReturn(false);
+        given(passwordEncoder.encode(PASSWORD)).willReturn(HASH);
+        given(userRepository.save(any(User.class))).willAnswer(invocation -> invocation.getArgument(0));
+        given(jwtService.generateToken(any(User.class))).willReturn("jwt-token");
+
+        authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.USER, null));
+
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
+        verify(userRepository).save(captor.capture());
+
+        User saved = captor.getValue();
+        assertThat(saved.getRole()).isEqualTo(Role.USER);
+        assertThat(saved.getName()).isNull();
+    }
+
+    @Test
     void register_throws409WhenEmailAlreadyExists() {
         given(userRepository.existsByEmail(EMAIL)).willReturn(true);
 
-        assertThatThrownBy(() -> authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE)))
+        assertThatThrownBy(() -> authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME)))
                 .isInstanceOf(ResponseStatusException.class);
 
         verify(passwordEncoder, never()).encode(anyString());
