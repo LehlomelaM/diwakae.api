@@ -27,6 +27,8 @@ Stack chosen for MVP1 (Event Board). Backend in this directory (`diwakae`), fron
 
 PostgreSQL is the production target (per the spec), but it is not installed on this machine and there is no Docker, so a local Postgres server is non-trivial to set up on this environment. H2 provides an in-memory DB that requires zero setup and still exercises JPA/Hibernate exactly like Postgres would.
 
+See [`H2.md`](H2.md) for connecting to the H2 console and troubleshooting.
+
 To switch to PostgreSQL later:
 
 1. Provide a running Postgres instance and a database (e.g. `diwakae`).
