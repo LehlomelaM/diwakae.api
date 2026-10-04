@@ -21,6 +21,7 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`.
 
 - [ ] `id` — primary key (`UUID` or auto-increment integer).
 - [ ] `email` — string, unique.
+- [ ] `name` — string; required for `VENUE`, optional for `USER`.
 - [ ] `password_hash` — string, encrypted via BCrypt.
 - [ ] `role` — string, either `'VENUE'` or `'USER'`.
 - [ ] `created_at` — timestamp.
