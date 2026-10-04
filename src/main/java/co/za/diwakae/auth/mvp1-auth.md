@@ -20,7 +20,8 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`, `src/docs/TECHNOLOGIES.md`.
 
 `POST /api/auth/register` — creates a new user/venue (`mvp1-specification.md:65`).
 
-- [ ] Request body: `email`, `password`, `role` (`src/docs/API.md`).
+- [ ] Request body: `email`, `password`, `role`, `name` (`src/docs/API.md`).
+- [ ] `name` is required for `VENUE` accounts (must not be blank); optional for `USER` (`src/docs/API.md`).
 - [ ] `role` is either `VENUE` or `USER` (`src/docs/API.md`, `mvp1-specification.md:9`).
 - [ ] Success returns `200` with `{ "token": "<jwt>" }` (`src/docs/API.md`).
 - [ ] Email already registered returns `409` (`src/docs/API.md`).

@@ -34,6 +34,7 @@ public class AuthService {
 
         User user = User.builder()
                 .email(request.email())
+                .name(request.name())
                 .passwordHash(passwordEncoder.encode(request.password()))
                 .role(request.role())
                 .createdAt(Instant.now())
