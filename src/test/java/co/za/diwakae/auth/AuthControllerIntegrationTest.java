@@ -2,15 +2,20 @@ package co.za.diwakae.auth;
 
 import com.jayway.jsonpath.JsonPath;
 
+import co.za.diwakae.event.EventRepository;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.restdocs.RestDocumentationContextProvider;
+import org.springframework.restdocs.RestDocumentationExtension;
+import org.springframework.restdocs.payload.FieldDescriptor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -20,18 +25,38 @@ import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.document;
+import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.documentationConfiguration;
+import static org.springframework.restdocs.payload.PayloadDocumentation.fieldWithPath;
+import static org.springframework.restdocs.payload.PayloadDocumentation.requestFields;
+import static org.springframework.restdocs.payload.PayloadDocumentation.responseFields;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
+@ExtendWith(RestDocumentationExtension.class)
 class AuthControllerIntegrationTest {
+
+    private static final FieldDescriptor[] TOKEN_RESPONSE = new FieldDescriptor[] {
+            fieldWithPath("token").description("Signed JWT for the authenticated account")
+    };
+
+    private static final FieldDescriptor[] ERROR_RESPONSE = new FieldDescriptor[] {
+            fieldWithPath("timestamp").description("ISO 8601 instant the error occurred"),
+            fieldWithPath("status").description("HTTP status code"),
+            fieldWithPath("error").description("HTTP reason phrase"),
+            fieldWithPath("message").description("Human-readable detail; validation errors join each field as `field: message`")
+    };
 
     @Autowired
     private WebApplicationContext context;
 
     @Autowired
     private UserRepository userRepository;
+
+    @Autowired
+    private EventRepository eventRepository;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -46,7 +71,8 @@ class AuthControllerIntegrationTest {
     private static final String REGISTER_PASSWORD = "Secret123!";
 
     @BeforeEach
-    void setUp() {
+    void setUp(RestDocumentationContextProvider restDocumentation) {
+        eventRepository.deleteAll();
         userRepository.deleteAll();
         userRepository.save(User.builder()
                 .email(EMAIL)
@@ -55,7 +81,9 @@ class AuthControllerIntegrationTest {
                 .createdAt(Instant.now())
                 .build());
 
-        mockMvc = MockMvcBuilders.webAppContextSetup(context).build();
+        mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                .apply(documentationConfiguration(restDocumentation))
+                .build();
     }
 
     @Test
@@ -65,6 +93,11 @@ class AuthControllerIntegrationTest {
                         .content("{\"email\":\"venue@example.com\",\"password\":\"secret123\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.token").isNotEmpty())
+                .andDo(document("auth-login-success",
+                        requestFields(
+                                fieldWithPath("email").description("Registered email address"),
+                                fieldWithPath("password").description("Account password")),
+                        responseFields(TOKEN_RESPONSE)))
                 .andReturn()
                 .getResponse()
                 .getContentAsString();
@@ -80,7 +113,8 @@ class AuthControllerIntegrationTest {
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"venue@example.com\",\"password\":\"wrong\"}"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized())
+                .andDo(document("auth-login-invalid", responseFields(ERROR_RESPONSE)));
     }
 
     @Test
@@ -98,6 +132,12 @@ class AuthControllerIntegrationTest {
                         .content("{\"email\":\"new@example.com\",\"password\":\"Secret123!\",\"role\":\"USER\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.token").isNotEmpty())
+                .andDo(document("auth-register-success",
+                        requestFields(
+                                fieldWithPath("email").description("Email address for the new account"),
+                                fieldWithPath("password").description("8-64 characters with uppercase, lowercase, digit, and special character"),
+                                fieldWithPath("role").description("Either `VENUE` or `USER`")),
+                        responseFields(TOKEN_RESPONSE)))
                 .andReturn()
                 .getResponse()
                 .getContentAsString();
@@ -116,7 +156,8 @@ class AuthControllerIntegrationTest {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"venue@example.com\",\"password\":\"Secret123!\",\"role\":\"VENUE\"}"))
-                .andExpect(status().isConflict());
+                .andExpect(status().isConflict())
+                .andDo(document("auth-register-duplicate", responseFields(ERROR_RESPONSE)));
     }
 
     @Test
@@ -125,7 +166,8 @@ class AuthControllerIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"not-an-email\",\"password\":\"Secret123!\",\"role\":\"USER\"}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value(containsString("email")));
+                .andExpect(jsonPath("$.message").value(containsString("email")))
+                .andDo(document("auth-register-validation", responseFields(ERROR_RESPONSE)));
     }
 
     @Test
