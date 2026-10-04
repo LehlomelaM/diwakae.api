@@ -1,0 +1,136 @@
+= Diwakae API
+:doctype: book
+:toc: left
+:toclevels: 3
+:sectanchors:
+:sectlinks:
+:source-highlighter: highlight.js
+:icons: font
+
+REST API for the MVP1 Event Board. Base URL: `http://localhost:8080`.
+
+This document is generated from the integration tests using Spring REST Docs. The request and
+response examples and field tables are produced by the tests themselves, so the documentation
+fails to build if the API and its documentation ever disagree.
+
+== Conventions
+
+* Content type: `application/json`
+* Authentication: JWT sent as `Authorization: Bearer <token>`
+* Roles: `VENUE` and `USER`
+* Timestamps are ISO 8601 with the South African Standard Time (SAST) offset, `+02:00`
+  (for example `eventDate`: `2026-10-01T19:00:00+02:00`).
+* Errors are returned with the appropriate HTTP status and a JSON body (see <<error-response>>).
+* Requests rejected by Spring Security before reaching a controller -- a missing/invalid token
+  (`401`) or an authenticated caller lacking the required role (`403`) -- return an *empty* body.
+
+== Error response
+
+Handled exceptions return a JSON body with this shape:
+
+include::{snippets}/auth-register-validation/response-body.adoc[]
+
+include::{snippets}/auth-register-validation/response-fields.adoc[]
+
+== Authentication
+
+=== Register
+
+Create a new account as either a `VENUE` or a `USER`.
+
+include::{snippets}/auth-register-success/http-request.adoc[]
+
+Request fields:
+
+include::{snippets}/auth-register-success/request-fields.adoc[]
+
+Success response:
+
+include::{snippets}/auth-register-success/http-response.adoc[]
+
+include::{snippets}/auth-register-success/response-fields.adoc[]
+
+A duplicate email is rejected:
+
+include::{snippets}/auth-register-duplicate/http-response.adoc[]
+
+Invalid input is rejected:
+
+include::{snippets}/auth-register-validation/http-response.adoc[]
+
+=== Login
+
+Verify credentials and obtain a JWT.
+
+include::{snippets}/auth-login-success/http-request.adoc[]
+
+Request fields:
+
+include::{snippets}/auth-login-success/request-fields.adoc[]
+
+Success response:
+
+include::{snippets}/auth-login-success/http-response.adoc[]
+
+include::{snippets}/auth-login-success/response-fields.adoc[]
+
+Invalid credentials:
+
+include::{snippets}/auth-login-invalid/http-response.adoc[]
+
+== Events
+
+=== Create event
+
+Protected -- requires a JWT from a `VENUE` account.
+
+include::{snippets}/events-create-success/http-request.adoc[]
+
+Request fields:
+
+include::{snippets}/events-create-success/request-fields.adoc[]
+
+`eventDate` is normalized to the SAST `+02:00` offset on storage and in the response
+(for example `"2026-10-01T17:00:00Z"` is returned as `"2026-10-01T19:00:00+02:00"`).
+
+Success response:
+
+include::{snippets}/events-create-success/http-response.adoc[]
+
+include::{snippets}/events-create-success/response-fields.adoc[]
+
+Validation error:
+
+include::{snippets}/events-create-validation/http-response.adoc[]
+
+Missing/invalid token (`401`, empty body):
+
+include::{snippets}/events-create-unauthorized/http-response.adoc[]
+
+Authenticated caller without the `VENUE` role (`403`, empty body):
+
+include::{snippets}/events-create-forbidden/http-response.adoc[]
+
+=== List events (feed)
+
+Public. Returns a paginated list of all events, sorted by `eventDate` ascending.
+
+include::{snippets}/events-list-success/http-request.adoc[]
+
+Query parameters:
+
+include::{snippets}/events-list-success/query-parameters.adoc[]
+
+Success response:
+
+include::{snippets}/events-list-success/http-response.adoc[]
+
+include::{snippets}/events-list-success/response-fields.adoc[]
+
+== Notes
+
+* `passwordHash` is internal only and never returned by the API.
+* The React dev server (`diwakae.ui`) proxies `/api` to this backend.
+* Request/response shapes are defined by `dto/` records under each domain (`auth/dto/`,
+  `event/dto/`); DB entities are `user/User.java` and `event/Event.java`.
+* `id` values are auto-increment `Long`s.

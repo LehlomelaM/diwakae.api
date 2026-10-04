@@ -1,0 +1,21 @@
+# Diwakae API
+
+The API contract is generated from the integration tests using Spring REST Docs, so it cannot
+drift from the implementation: if a request/response shape or status code changes without the
+documentation being updated, the test suite fails.
+
+- Source (hand-written narrative + includes): [`src/docs/asciidoc/index.adoc`](asciidoc/index.adoc)
+- Generated snippets (produced by `./gradlew test`): `build/generated-snippets/`
+- Rendered document: run `./gradlew asciidoctor` and open `build/docs/asciidoc/index.html`
+
+The endpoint summaries below are a quick index only. The rendered document is the source of truth.
+
+| Method | Path | Access | Documented by |
+|---|---|---|---|
+| `POST` | `/api/auth/register` | Public | `AuthControllerIntegrationTest` |
+| `POST` | `/api/auth/login` | Public | `AuthControllerIntegrationTest` |
+| `POST` | `/api/events` | `VENUE` role | `EventControllerIntegrationTest` |
+| `GET` | `/api/events?page=&size=` | Public | `EventControllerIntegrationTest` |
+
+Conventions (content type, JWT bearer auth, roles, SAST timestamps, error body shape) are described
+in the generated document.

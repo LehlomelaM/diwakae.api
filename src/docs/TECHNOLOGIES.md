@@ -46,7 +46,11 @@ To switch to PostgreSQL later:
 
 ## API
 
-Full endpoint documentation (methods, request/response examples, auth, pagination) lives in [`docs/API.md`](docs/API.md).
+Full endpoint documentation (methods, request/response examples, auth, pagination) is generated
+from the integration tests with Spring REST Docs. Write the narrative in
+`src/docs/asciidoc/index.adoc`, run `./gradlew test asciidoctor`, and open
+`build/docs/asciidoc/index.html`. [`API.md`](API.md) is a short index pointing at it. Because the
+examples come from the tests, the docs build fails if the API and the documentation disagree.
 
 ## What is Vite?
 
