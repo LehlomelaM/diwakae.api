@@ -38,6 +38,8 @@ include::{snippets}/auth-register-validation/response-fields.adoc[]
 
 Create a new account as either a `VENUE` or a `USER`.
 
+`name` is required for `VENUE` accounts and must not be blank; it is optional for `USER` accounts.
+
 include::{snippets}/auth-register-success/http-request.adoc[]
 
 Request fields:
@@ -78,6 +80,21 @@ Invalid credentials:
 
 include::{snippets}/auth-login-invalid/http-response.adoc[]
 
+== Cities
+
+=== List cities
+
+Public. Returns all cities sorted by `name` ascending. Use a city `id` as the `cityId` when creating
+an event.
+
+include::{snippets}/cities-list/http-request.adoc[]
+
+Success response:
+
+include::{snippets}/cities-list/http-response.adoc[]
+
+include::{snippets}/cities-list/response-fields.adoc[]
+
 == Events
 
 === Create event
@@ -89,6 +106,8 @@ include::{snippets}/events-create-success/http-request.adoc[]
 Request fields:
 
 include::{snippets}/events-create-success/request-fields.adoc[]
+
+`cityId` must reference an existing city (see <<_list_cities>>); an unknown id is rejected with `400`.
 
 `eventDate` is normalized to the SAST `+02:00` offset on storage and in the response
 (for example `"2026-10-01T17:00:00Z"` is returned as `"2026-10-01T19:00:00+02:00"`).
@@ -121,16 +140,33 @@ Query parameters:
 
 include::{snippets}/events-list-success/query-parameters.adoc[]
 
+`cityId` is an optional `Long` query parameter. When it is supplied, only events in that city are
+returned and the pagination totals (`totalElements`, `totalPages`) are computed over the filtered
+set. An unknown `cityId` yields an empty page (`totalElements` and `totalPages` of `0`) rather than
+an error.
+
 Success response:
 
 include::{snippets}/events-list-success/http-response.adoc[]
 
 include::{snippets}/events-list-success/response-fields.adoc[]
 
+==== Filter by city
+
+The example below requests a single event from one city (`page=0`, `size=1`, `cityId=<id>`). Only
+that city's events are returned, while the totals still reflect the whole filtered set.
+
+include::{snippets}/events-list-filtered-by-city/http-request.adoc[]
+
+include::{snippets}/events-list-filtered-by-city/http-response.adoc[]
+
+include::{snippets}/events-list-filtered-by-city/response-fields.adoc[]
+
 == Notes
 
 * `passwordHash` is internal only and never returned by the API.
 * The React dev server (`diwakae.ui`) proxies `/api` to this backend.
 * Request/response shapes are defined by `dto/` records under each domain (`auth/dto/`,
-  `event/dto/`); DB entities are `user/User.java` and `event/Event.java`.
+  `event/dto/`, `city/dto/`); DB entities are `user/User.java`, `city/City.java` and
+  `event/Event.java`.
 * `id` values are auto-increment `Long`s.
