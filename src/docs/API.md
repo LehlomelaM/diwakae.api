@@ -15,8 +15,10 @@ The endpoint summaries below are a quick index only. The rendered document is th
 | `POST` | `/api/auth/register` | Public | `AuthControllerIntegrationTest` |
 | `POST` | `/api/auth/login` | Public | `AuthControllerIntegrationTest` |
 | `GET` | `/api/cities` | Public | `CityControllerIntegrationTest` |
+| `GET` | `/api/genres` | Public | `GenreControllerIntegrationTest` |
 | `POST` | `/api/events` | `VENUE` role | `EventControllerIntegrationTest` |
-| `GET` | `/api/events?page=&size=&cityId=` | Public | `EventControllerIntegrationTest` |
+| `GET` | `/api/events?page=&size=&cityId=&genreId=` | Public | `EventControllerIntegrationTest` |
+| `GET` | `/api/events/filters` | Public | `EventControllerIntegrationTest` |
 
 Conventions (content type, JWT bearer auth, roles, SAST timestamps, error body shape) are described
 in the generated document.

@@ -8,6 +8,5 @@ _(none outstanding)_
 
 ## EventService cleanup
 
-- [ ] N+1 query in `getEvents` — `toResponse` touches the LAZY `venue` per row. Use `@EntityGraph(attributePaths = "venue")` or a join-fetch query.
 - [ ] Consider MapStruct for the manual `toResponse` mapping as DTOs grow.
 - [ ] Scheduled/batch job to delete old events.

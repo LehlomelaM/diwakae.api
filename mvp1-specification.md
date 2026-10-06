@@ -7,14 +7,14 @@ To build a functional event board where venues can create accounts to post event
 ## 1. Core Features (Scope)
 
 * **Authentication:** Users can register and log in as either a `VENUE` or a `USER`.
-* **Venue Actions:** Create an event (Title, description, date, location).
+* **Venue Actions:** Create an event (Title, description, date, city).
 * **User Actions:** View a public feed of all upcoming events.
 
 ---
 
 ## 2. Database Schema (PostgreSQL)
 
-You will need two main tables for this MVP.
+You will need three main tables for this MVP: `users`, `cities`, and `events`.
 
 **Table: `users`**
 
@@ -22,7 +22,15 @@ You will need two main tables for this MVP.
 * `email` (String, Unique)
 * `password_hash` (String, encrypted via BCrypt)
 * `role` (String: either 'VENUE' or 'USER')
+* `name` (String; required for `VENUE`, optional for `USER`)
 * `created_at` (Timestamp)
+
+**Table: `cities`**
+
+* `id` (Primary Key)
+* `name` (String, Unique)
+
+The following cities are loaded on startup: `Cape Town`, `Johannesburg`, `Durban`, `Pretoria`.
 
 **Table: `events`**
 
@@ -31,7 +39,7 @@ You will need two main tables for this MVP.
 * `title` (String)
 * `description` (Text)
 * `event_date` (Timestamp in UTC)
-* `location` (String)
+* `city_id` (Foreign Key pointing to `cities.id`)
 
 ---
 
@@ -66,6 +74,7 @@ src/main/java/com/eventapp/
     POST /api/auth/login (Verifies password, returns a JWT token)
     POST /api/events (Protected route: Only logged-in VENUE can create an event)
     GET /api/events (Public route: Returns a list of all events)
+    GET /api/cities (Public route: Returns a list of cities)
 
 ## 4. Frontend Plan (React)
 

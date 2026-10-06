@@ -31,8 +31,11 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`, `src/docs/TECHNOLOGIES.md`.
 - [ ] `POST /api/auth/login` is reachable without a token (`mvp1-specification.md:66`).
 - [ ] `POST /api/events` is a protected route: only a logged-in `VENUE` can create an event
       (`mvp1-specification.md:67`).
-- [ ] `GET /api/events` is a public route (`mvp1-specification.md:68`).
+- [ ] `GET /api/events` is a public route (`mvp1-specification.md:68`); the optional `cityId` and
+      `genreId` feed filters do not change access (`src/docs/API.md`).
+- [ ] `GET /api/events/filters` is a public route (`src/docs/API.md`).
 - [ ] `GET /api/cities` is a public route (`mvp1-specification.md:75`).
+- [ ] `GET /api/genres` is a public route (`src/docs/API.md`).
 
 ## Authentication mechanism
 

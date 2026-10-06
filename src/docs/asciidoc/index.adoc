@@ -95,6 +95,25 @@ include::{snippets}/cities-list/http-response.adoc[]
 
 include::{snippets}/cities-list/response-fields.adoc[]
 
+== Genres
+
+=== List genres
+
+Public. Returns all genres sorted by `name` ascending. Use a genre `id` in the `genreIds` of a
+create-event request or as the `genreId` feed filter.
+
+The `dev` profile seeds a starter set of genres (`Amapiano`, `Afro beats`, `Kwaito`, `House`,
+`hip-hop`, `jazz`) from `src/main/resources/import.sql`; production (`ddl-auto=validate`) does not
+run that seed.
+
+include::{snippets}/genres-list/http-request.adoc[]
+
+Success response:
+
+include::{snippets}/genres-list/http-response.adoc[]
+
+include::{snippets}/genres-list/response-fields.adoc[]
+
 == Events
 
 === Create event
@@ -112,15 +131,39 @@ include::{snippets}/events-create-success/request-fields.adoc[]
 `eventDate` is normalized to the SAST `+02:00` offset on storage and in the response
 (for example `"2026-10-01T17:00:00Z"` is returned as `"2026-10-01T19:00:00+02:00"`).
 
+`genreIds` is an optional ordered list of genre ids, capped at 3. Position 1 is the "main" genre by
+display convention only -- there is no separate main flag and no business rule attached to it. Every
+id must reference an existing genre (see <<_list_genres>>); an unknown id is rejected with `400`, as
+are duplicate ids and more than 3 ids. When omitted, the event simply has no genres.
+
 Success response:
 
 include::{snippets}/events-create-success/http-response.adoc[]
 
 include::{snippets}/events-create-success/response-fields.adoc[]
 
+The response lists the genres in position order (`genres`: `genreId`, `genreName`, `position`) and
+repeats the position-1 entry as a convenience `mainGenre` (or `null` when the event has no genres).
+
 Validation error:
 
 include::{snippets}/events-create-validation/http-response.adoc[]
+
+Unknown city id (`400`):
+
+include::{snippets}/events-create-unknown-city/http-response.adoc[]
+
+Unknown genre id (`400`):
+
+include::{snippets}/events-create-unknown-genre/http-response.adoc[]
+
+Duplicate genre ids (`400`):
+
+include::{snippets}/events-create-duplicate-genres/http-response.adoc[]
+
+More than 3 genres (`400`):
+
+include::{snippets}/events-create-too-many-genres/http-response.adoc[]
 
 Missing/invalid token (`401`, empty body):
 
@@ -140,10 +183,10 @@ Query parameters:
 
 include::{snippets}/events-list-success/query-parameters.adoc[]
 
-`cityId` is an optional `Long` query parameter. When it is supplied, only events in that city are
-returned and the pagination totals (`totalElements`, `totalPages`) are computed over the filtered
-set. An unknown `cityId` yields an empty page (`totalElements` and `totalPages` of `0`) rather than
-an error.
+`cityId` and `genreId` are optional `Long` query parameters and compose with AND. When supplied, only
+events in that city and/or carrying that genre are returned, and the pagination totals
+(`totalElements`, `totalPages`) are computed over the filtered set. An unknown `cityId` or `genreId`
+yields an empty page (`totalElements` and `totalPages` of `0`) rather than an error.
 
 Success response:
 
@@ -162,11 +205,38 @@ include::{snippets}/events-list-filtered-by-city/http-response.adoc[]
 
 include::{snippets}/events-list-filtered-by-city/response-fields.adoc[]
 
+==== Filter by genre
+
+`genreId=<id>` returns only events carrying that genre. All filters share one composable mechanism,
+so future filters (for example a date range or "upcoming") plug into the same feed endpoint.
+
+include::{snippets}/events-list-filtered-by-genre/http-request.adoc[]
+
+include::{snippets}/events-list-filtered-by-genre/http-response.adoc[]
+
+include::{snippets}/events-list-filtered-by-genre/response-fields.adoc[]
+
+=== Event filters
+
+Public. Returns every filter choice the feed UI needs in a single call: all genres (sorted by
+name), all cities (sorted by name), and the earliest/latest event dates currently present. The
+date range is `null` when there are no events.
+
+include::{snippets}/events-filters/http-request.adoc[]
+
+Success response:
+
+include::{snippets}/events-filters/http-response.adoc[]
+
+include::{snippets}/events-filters/response-fields.adoc[]
+
 == Notes
 
 * `passwordHash` is internal only and never returned by the API.
 * The React dev server (`diwakae.ui`) proxies `/api` to this backend.
 * Request/response shapes are defined by `dto/` records under each domain (`auth/dto/`,
-  `event/dto/`, `city/dto/`); DB entities are `user/User.java`, `city/City.java` and
-  `event/Event.java`.
+  `event/dto/`, `city/dto/`, `genre/dto/`); DB entities are `user/User.java`, `city/City.java`,
+  `genre/Genre.java`, `event/Event.java` and the `event/EventGenre.java` join entity.
+* An event's genres are stored in the `event_genres` join table with an explicit `position`
+  (unique per event and genre, and unique per event and position). `position` is display order only.
 * `id` values are auto-increment `Long`s.
