@@ -1,6 +1,7 @@
 package co.za.diwakae.event.dto;
 
 import java.time.OffsetDateTime;
+import java.util.List;
 
 public record EventResponse(
         Long id,
@@ -11,5 +12,7 @@ public record EventResponse(
         String cityName,
         Long venueId,
         String venueEmail,
-        String venueName) {
+        String venueName,
+        List<EventGenreResponse> genres,
+        EventGenreResponse mainGenre) {
 }

@@ -3,6 +3,8 @@ package co.za.diwakae.event;
 import co.za.diwakae.auth.JwtService;
 import co.za.diwakae.city.City;
 import co.za.diwakae.city.CityRepository;
+import co.za.diwakae.genre.Genre;
+import co.za.diwakae.genre.GenreRepository;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
@@ -17,6 +19,7 @@ import org.springframework.http.MediaType;
 import org.springframework.restdocs.RestDocumentationContextProvider;
 import org.springframework.restdocs.RestDocumentationExtension;
 import org.springframework.restdocs.payload.FieldDescriptor;
+import org.springframework.restdocs.request.ParameterDescriptor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -53,6 +56,38 @@ class EventControllerIntegrationTest {
             fieldWithPath("message").description("Human-readable detail; validation errors join each field as `field: message`")
     };
 
+    /** Field descriptors shared by every paginated feed response. */
+    private static final FieldDescriptor[] EVENT_LIST_RESPONSE = new FieldDescriptor[] {
+            fieldWithPath("content[].id").description("Auto-increment event identifier"),
+            fieldWithPath("content[].title").description("Event title"),
+            fieldWithPath("content[].description").description("Event description (may be null)").optional(),
+            fieldWithPath("content[].eventDate").description("Event date normalized to SAST `+02:00`"),
+            fieldWithPath("content[].cityId").description("Identifier of the event city"),
+            fieldWithPath("content[].cityName").description("Name of the event city"),
+            fieldWithPath("content[].venueId").description("Identifier of the owning venue"),
+            fieldWithPath("content[].venueEmail").description("Email of the owning venue"),
+            fieldWithPath("content[].venueName").description("Display name of the owning venue (may be null)"),
+            fieldWithPath("content[].genres").description("Ordered genres; position 1 is the main genre by convention"),
+            fieldWithPath("content[].genres[].genreId").description("Genre identifier"),
+            fieldWithPath("content[].genres[].genreName").description("Genre name"),
+            fieldWithPath("content[].genres[].position").description("Display position; 1 is the main genre"),
+            fieldWithPath("content[].mainGenre").description("Convenience copy of the position-1 genre; null when the event has no genres"),
+            fieldWithPath("content[].mainGenre.genreId").description("Main genre identifier").optional(),
+            fieldWithPath("content[].mainGenre.genreName").description("Main genre name").optional(),
+            fieldWithPath("content[].mainGenre.position").description("Always 1").optional(),
+            fieldWithPath("totalElements").description("Total number of events matching the filter"),
+            fieldWithPath("totalPages").description("Total number of pages in the filtered set"),
+            fieldWithPath("number").description("Current zero-based page number"),
+            fieldWithPath("size").description("Page size")
+    };
+
+    private static final ParameterDescriptor[] FEED_QUERY_PARAMETERS = new ParameterDescriptor[] {
+            parameterWithName("page").description("Zero-based page number (default 0)").optional(),
+            parameterWithName("size").description("Events per page (default 10)").optional(),
+            parameterWithName("cityId").description("Optional `Long` city identifier; when present only events in that city are returned").optional(),
+            parameterWithName("genreId").description("Optional `Long` genre identifier; when present only events carrying that genre are returned").optional()
+    };
+
     @Autowired
     private WebApplicationContext context;
 
@@ -69,6 +104,9 @@ class EventControllerIntegrationTest {
     private CityRepository cityRepository;
 
     @Autowired
+    private GenreRepository genreRepository;
+
+    @Autowired
     private PasswordEncoder passwordEncoder;
 
     private MockMvc mockMvc;
@@ -77,12 +115,16 @@ class EventControllerIntegrationTest {
     private String userToken;
     private User venue;
     private City city;
+    private Genre amapiano;
+    private Genre house;
+    private Genre kwaito;
 
     @BeforeEach
     void setUp(RestDocumentationContextProvider restDocumentation) {
         eventRepository.deleteAll();
         cityRepository.deleteAll();
         userRepository.deleteAll();
+        genreRepository.deleteAll();
 
         venue = userRepository.save(User.builder()
                 .email("venue@example.com")
@@ -93,6 +135,9 @@ class EventControllerIntegrationTest {
                 .build());
 
         city = cityRepository.save(City.builder().name("Cape Town").build());
+        amapiano = genreRepository.save(Genre.builder().name("Amapiano").build());
+        house = genreRepository.save(Genre.builder().name("House").build());
+        kwaito = genreRepository.save(Genre.builder().name("Kwaito").build());
 
         venueToken = token(Role.VENUE, "venue@example.com");
         userToken = token(Role.USER, "user@example.com");
@@ -124,6 +169,17 @@ class EventControllerIntegrationTest {
         return event;
     }
 
+    private Event withGenres(Event event, Genre... genres) {
+        for (int i = 0; i < genres.length; i++) {
+            event.getGenres().add(EventGenre.builder()
+                    .event(event)
+                    .genre(genres[i])
+                    .position(i + 1)
+                    .build());
+        }
+        return event;
+    }
+
     @Test
     void createEvent_returns400ForBlankTitle() throws Exception {
         mockMvc.perform(post("/api/events")
@@ -140,7 +196,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("cityId")));
     }
@@ -150,7 +206,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":" + city.getId() + "}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + "}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("eventDate")));
     }
@@ -160,17 +216,55 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":999999,\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":999999,\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("Unknown city")))
                 .andDo(document("events-create-unknown-city", responseFields(ERROR_RESPONSE)));
     }
 
     @Test
+    void createEvent_returns400ForUnknownGenre() throws Exception {
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\",\"genreIds\":[999999]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("Unknown genre")))
+                .andDo(document("events-create-unknown-genre", responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
+    void createEvent_returns400ForDuplicateGenreIds() throws Exception {
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\",\"genreIds\":["
+                                + amapiano.getId() + "," + amapiano.getId() + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("Duplicate genre ids")))
+                .andDo(document("events-create-duplicate-genres", responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
+    void createEvent_returns400ForMoreThanThreeGenres() throws Exception {
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\",\"genreIds\":["
+                                + amapiano.getId() + "," + house.getId() + "," + kwaito.getId() + "," + amapiano.getId() + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("at most 3")))
+                .andDo(document("events-create-too-many-genres", responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
     void createEvent_returns401ForMissingToken() throws Exception {
         mockMvc.perform(post("/api/events")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isUnauthorized())
                 .andDo(document("events-create-unauthorized"));
     }
@@ -180,7 +274,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer("not-a-jwt"))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isUnauthorized());
     }
 
@@ -189,7 +283,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(userToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
                 .andExpect(status().isForbidden())
                 .andDo(document("events-create-forbidden"));
     }
@@ -199,23 +293,35 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"description\":\"An evening of live jazz.\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"description\":\"An evening of live amapiano.\",\"cityId\":"
+                                + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\",\"genreIds\":["
+                                + amapiano.getId() + "," + house.getId() + "]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").isNumber())
-                .andExpect(jsonPath("$.title").value("Live Jazz Night"))
-                .andExpect(jsonPath("$.description").value("An evening of live jazz."))
+                .andExpect(jsonPath("$.title").value("Live Amapiano Night"))
+                .andExpect(jsonPath("$.description").value("An evening of live amapiano."))
                 .andExpect(jsonPath("$.cityId").value(city.getId().intValue()))
                 .andExpect(jsonPath("$.cityName").value("Cape Town"))
                 .andExpect(jsonPath("$.eventDate").value("2026-10-01T19:00:00+02:00"))
                 .andExpect(jsonPath("$.venueId").isNumber())
                 .andExpect(jsonPath("$.venueEmail").value("venue@example.com"))
                 .andExpect(jsonPath("$.venueName").value(VENUE_NAME))
+                .andExpect(jsonPath("$.genres.length()").value(2))
+                .andExpect(jsonPath("$.genres[0].genreId").value(amapiano.getId().intValue()))
+                .andExpect(jsonPath("$.genres[0].genreName").value("Amapiano"))
+                .andExpect(jsonPath("$.genres[0].position").value(1))
+                .andExpect(jsonPath("$.genres[1].genreId").value(house.getId().intValue()))
+                .andExpect(jsonPath("$.genres[1].genreName").value("House"))
+                .andExpect(jsonPath("$.genres[1].position").value(2))
+                .andExpect(jsonPath("$.mainGenre.genreId").value(amapiano.getId().intValue()))
+                .andExpect(jsonPath("$.mainGenre.position").value(1))
                 .andDo(document("events-create-success",
                         requestFields(
                                 fieldWithPath("title").description("Event title"),
                                 fieldWithPath("description").description("Optional event description").optional(),
                                 fieldWithPath("eventDate").description("ISO 8601 offset date-time; normalized to SAST `+02:00`"),
-                                fieldWithPath("cityId").description("Identifier of the city where the event takes place")),
+                                fieldWithPath("cityId").description("Identifier of the city where the event takes place"),
+                                fieldWithPath("genreIds").description("Optional ordered genre ids (max 3); position 1 is the main genre").optional()),
                         responseFields(
                                 fieldWithPath("id").description("Auto-increment event identifier"),
                                 fieldWithPath("title").description("Event title"),
@@ -225,7 +331,26 @@ class EventControllerIntegrationTest {
                                 fieldWithPath("cityName").description("Name of the event city"),
                                 fieldWithPath("venueId").description("Identifier of the owning venue"),
                                 fieldWithPath("venueEmail").description("Email of the owning venue"),
-                                fieldWithPath("venueName").description("Display name of the owning venue (may be null)"))));
+                                fieldWithPath("venueName").description("Display name of the owning venue (may be null)"),
+                                fieldWithPath("genres").description("Ordered genres; position 1 is the main genre by convention"),
+                                fieldWithPath("genres[].genreId").description("Genre identifier"),
+                                fieldWithPath("genres[].genreName").description("Genre name"),
+                                fieldWithPath("genres[].position").description("Display position; 1 is the main genre"),
+                                fieldWithPath("mainGenre").description("Convenience copy of the position-1 genre"),
+                                fieldWithPath("mainGenre.genreId").description("Main genre identifier"),
+                                fieldWithPath("mainGenre.genreName").description("Main genre name"),
+                                fieldWithPath("mainGenre.position").description("Always 1"))));
+    }
+
+    @Test
+    void createEvent_withoutGenres_returnsEmptyGenreList() throws Exception {
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T19:00:00+02:00\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.genres.length()").value(0))
+                .andExpect(jsonPath("$.mainGenre").doesNotExist());
     }
 
     @Test
@@ -233,15 +358,15 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Jazz Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T17:00:00Z\"}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"2026-10-01T17:00:00Z\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.eventDate").value("2026-10-01T19:00:00+02:00"));
     }
 
     @Test
     void getEvents_returnsEventsSortedByEventDateAscending() throws Exception {
-        eventRepository.save(event("Later Event", "2026-10-02T19:00:00+02:00"));
-        eventRepository.save(event("Earlier Event", "2026-10-01T19:00:00+02:00"));
+        eventRepository.save(withGenres(event("Later Event", "2026-10-02T19:00:00+02:00"), house));
+        eventRepository.save(withGenres(event("Earlier Event", "2026-10-01T19:00:00+02:00"), amapiano));
 
         mockMvc.perform(get("/api/events?page=0&size=10"))
                 .andExpect(status().isOk())
@@ -252,36 +377,24 @@ class EventControllerIntegrationTest {
                 .andExpect(jsonPath("$.content[0].cityId").value(city.getId().intValue()))
                 .andExpect(jsonPath("$.content[0].cityName").value("Cape Town"))
                 .andExpect(jsonPath("$.content[0].venueName").value(VENUE_NAME))
+                .andExpect(jsonPath("$.content[0].genres[0].genreName").value("Amapiano"))
+                .andExpect(jsonPath("$.content[0].genres[0].position").value(1))
+                .andExpect(jsonPath("$.content[0].mainGenre.genreId").value(amapiano.getId().intValue()))
                 .andExpect(jsonPath("$.content[1].title").value("Later Event"))
                 .andExpect(jsonPath("$.content[1].eventDate").value("2026-10-02T19:00:00+02:00"))
+                .andExpect(jsonPath("$.content[1].genres[0].genreName").value("House"))
                 .andDo(document("events-list-success",
-                        queryParameters(
-                                parameterWithName("page").description("Zero-based page number (default 0)").optional(),
-                                parameterWithName("size").description("Events per page (default 10)").optional(),
-                                parameterWithName("cityId").description("Optional `Long` city identifier; when present only events in that city are returned").optional()),
-                        relaxedResponseFields(
-                                fieldWithPath("content[].id").description("Auto-increment event identifier"),
-                                fieldWithPath("content[].title").description("Event title"),
-                                fieldWithPath("content[].description").description("Event description (may be null)").optional(),
-                                fieldWithPath("content[].eventDate").description("Event date normalized to SAST `+02:00`"),
-                                fieldWithPath("content[].cityId").description("Identifier of the event city"),
-                                fieldWithPath("content[].cityName").description("Name of the event city"),
-                                fieldWithPath("content[].venueId").description("Identifier of the owning venue"),
-                                fieldWithPath("content[].venueEmail").description("Email of the owning venue"),
-                                fieldWithPath("content[].venueName").description("Display name of the owning venue (may be null)"),
-                                fieldWithPath("totalElements").description("Total number of events"),
-                                fieldWithPath("totalPages").description("Total number of pages"),
-                                fieldWithPath("number").description("Current zero-based page number"),
-                                fieldWithPath("size").description("Page size"))));
+                        queryParameters(FEED_QUERY_PARAMETERS),
+                        relaxedResponseFields(EVENT_LIST_RESPONSE)));
     }
 
     @Test
     void getEvents_filtersByCityIdAndComputesTotalsOverFilteredSet() throws Exception {
         City durban = cityRepository.save(City.builder().name("Durban").build());
-        eventRepository.save(event("Cape Town One", "2026-10-01T19:00:00+02:00"));
-        eventRepository.save(event("Cape Town Two", "2026-10-02T19:00:00+02:00"));
-        eventRepository.save(event("Durban One", "2026-10-03T19:00:00+02:00", durban));
-        eventRepository.save(event("Durban Two", "2026-10-04T19:00:00+02:00", durban));
+        eventRepository.save(withGenres(event("Cape Town One", "2026-10-01T19:00:00+02:00"), amapiano));
+        eventRepository.save(withGenres(event("Cape Town Two", "2026-10-02T19:00:00+02:00"), amapiano));
+        eventRepository.save(withGenres(event("Durban One", "2026-10-03T19:00:00+02:00", durban), house));
+        eventRepository.save(withGenres(event("Durban Two", "2026-10-04T19:00:00+02:00", durban), house));
 
         mockMvc.perform(get("/api/events?page=0&size=1&cityId=" + durban.getId()))
                 .andExpect(status().isOk())
@@ -291,25 +404,29 @@ class EventControllerIntegrationTest {
                 .andExpect(jsonPath("$.content[0].title").value("Durban One"))
                 .andExpect(jsonPath("$.content[0].cityId").value(durban.getId().intValue()))
                 .andExpect(jsonPath("$.content[0].cityName").value("Durban"))
+                .andExpect(jsonPath("$.content[0].genres[0].genreName").value("House"))
                 .andDo(document("events-list-filtered-by-city",
-                        queryParameters(
-                                parameterWithName("page").description("Zero-based page number (default 0)").optional(),
-                                parameterWithName("size").description("Events per page (default 10)").optional(),
-                                parameterWithName("cityId").description("Optional `Long` city identifier; when present only events in that city are returned").optional()),
-                        relaxedResponseFields(
-                                fieldWithPath("content[].id").description("Auto-increment event identifier"),
-                                fieldWithPath("content[].title").description("Event title"),
-                                fieldWithPath("content[].description").description("Event description (may be null)").optional(),
-                                fieldWithPath("content[].eventDate").description("Event date normalized to SAST `+02:00`"),
-                                fieldWithPath("content[].cityId").description("Identifier of the event city"),
-                                fieldWithPath("content[].cityName").description("Name of the event city"),
-                                fieldWithPath("content[].venueId").description("Identifier of the owning venue"),
-                                fieldWithPath("content[].venueEmail").description("Email of the owning venue"),
-                                fieldWithPath("content[].venueName").description("Display name of the owning venue (may be null)"),
-                                fieldWithPath("totalElements").description("Total number of events matching the filter"),
-                                fieldWithPath("totalPages").description("Total number of pages in the filtered set"),
-                                fieldWithPath("number").description("Current zero-based page number"),
-                                fieldWithPath("size").description("Page size"))));
+                        queryParameters(FEED_QUERY_PARAMETERS),
+                        relaxedResponseFields(EVENT_LIST_RESPONSE)));
+    }
+
+    @Test
+    void getEvents_filtersByGenreIdAndComputesTotalsOverFilteredSet() throws Exception {
+        eventRepository.save(withGenres(event("Amapiano Night", "2026-10-01T19:00:00+02:00"), amapiano));
+        eventRepository.save(withGenres(event("Kwaito Night", "2026-10-02T19:00:00+02:00"), kwaito));
+
+        mockMvc.perform(get("/api/events?page=0&size=10&genreId=" + amapiano.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1))
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].title").value("Amapiano Night"))
+                .andExpect(jsonPath("$.content[0].genres[0].genreId").value(amapiano.getId().intValue()))
+                .andExpect(jsonPath("$.content[0].genres[0].position").value(1))
+                .andExpect(jsonPath("$.content[0].mainGenre.genreName").value("Amapiano"))
+                .andDo(document("events-list-filtered-by-genre",
+                        queryParameters(FEED_QUERY_PARAMETERS),
+                        relaxedResponseFields(EVENT_LIST_RESPONSE)));
     }
 
     @Test
@@ -321,5 +438,51 @@ class EventControllerIntegrationTest {
                 .andExpect(jsonPath("$.totalElements").value(0))
                 .andExpect(jsonPath("$.totalPages").value(0))
                 .andExpect(jsonPath("$.content.length()").value(0));
+    }
+
+    @Test
+    void getEvents_withUnknownGenreIdReturnsEmptyPage() throws Exception {
+        eventRepository.save(withGenres(event("Amapiano Night", "2026-10-01T19:00:00+02:00"), amapiano));
+
+        mockMvc.perform(get("/api/events?page=0&size=10&genreId=999999"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0))
+                .andExpect(jsonPath("$.totalPages").value(0))
+                .andExpect(jsonPath("$.content.length()").value(0));
+    }
+
+    @Test
+    void getFilters_returnsGenresCitiesAndDateRange() throws Exception {
+        eventRepository.save(withGenres(event("Amapiano Night", "2026-10-01T19:00:00+02:00"), amapiano));
+        eventRepository.save(withGenres(event("Kwaito Night", "2026-10-05T19:00:00+02:00"), kwaito));
+
+        mockMvc.perform(get("/api/events/filters"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.genres.length()").value(3))
+                .andExpect(jsonPath("$.genres[0].name").value("Amapiano"))
+                .andExpect(jsonPath("$.genres[1].name").value("House"))
+                .andExpect(jsonPath("$.genres[2].name").value("Kwaito"))
+                .andExpect(jsonPath("$.cities.length()").value(1))
+                .andExpect(jsonPath("$.cities[0].name").value("Cape Town"))
+                .andExpect(jsonPath("$.dateRange.from").value("2026-10-01T19:00:00+02:00"))
+                .andExpect(jsonPath("$.dateRange.to").value("2026-10-05T19:00:00+02:00"))
+                .andDo(document("events-filters",
+                        responseFields(
+                                fieldWithPath("genres").description("All genres, sorted by name"),
+                                fieldWithPath("genres[].id").description("Genre identifier"),
+                                fieldWithPath("genres[].name").description("Genre name"),
+                                fieldWithPath("cities").description("All cities, sorted by name"),
+                                fieldWithPath("cities[].id").description("City identifier"),
+                                fieldWithPath("cities[].name").description("City name"),
+                                fieldWithPath("dateRange").description("Earliest/latest event dates, or null when there are no events"),
+                                fieldWithPath("dateRange.from").description("Earliest event date normalized to SAST `+02:00`"),
+                                fieldWithPath("dateRange.to").description("Latest event date normalized to SAST `+02:00`"))));
+    }
+
+    @Test
+    void getFilters_returnsNullDateRangeWhenThereAreNoEvents() throws Exception {
+        mockMvc.perform(get("/api/events/filters"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dateRange").doesNotExist());
     }
 }

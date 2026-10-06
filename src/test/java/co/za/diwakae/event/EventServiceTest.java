@@ -2,8 +2,17 @@ package co.za.diwakae.event;
 
 import co.za.diwakae.city.City;
 import co.za.diwakae.city.CityRepository;
+import co.za.diwakae.city.CityService;
+import co.za.diwakae.city.dto.CityResponse;
+import co.za.diwakae.event.dto.EventDateRangeResponse;
+import co.za.diwakae.event.dto.EventFiltersResponse;
+import co.za.diwakae.event.dto.EventGenreResponse;
 import co.za.diwakae.event.dto.EventRequest;
 import co.za.diwakae.event.dto.EventResponse;
+import co.za.diwakae.genre.Genre;
+import co.za.diwakae.genre.GenreRepository;
+import co.za.diwakae.genre.GenreService;
+import co.za.diwakae.genre.dto.GenreResponse;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
@@ -19,6 +28,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -29,7 +39,6 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -46,6 +55,15 @@ class EventServiceTest {
     @Mock
     private CityRepository cityRepository;
 
+    @Mock
+    private GenreRepository genreRepository;
+
+    @Mock
+    private CityService cityService;
+
+    @Mock
+    private GenreService genreService;
+
     private EventService eventService;
 
     private static final String VENUE_EMAIL = "venue@example.com";
@@ -53,7 +71,8 @@ class EventServiceTest {
 
     @BeforeEach
     void setUp() {
-        eventService = new EventService(eventRepository, userRepository, cityRepository);
+        eventService = new EventService(
+                eventRepository, userRepository, cityRepository, genreRepository, cityService, genreService);
     }
 
     private User venue() {
@@ -69,6 +88,10 @@ class EventServiceTest {
         return City.builder().id(7L).name("Cape Town").build();
     }
 
+    private Genre genre(Long id, String name) {
+        return Genre.builder().id(id).name(name).build();
+    }
+
     @Test
     void createEvent_resolvesCityNormalizesDateAndMapsResponse() {
         given(userRepository.findByEmail(VENUE_EMAIL)).willReturn(Optional.of(venue()));
@@ -81,7 +104,7 @@ class EventServiceTest {
 
         EventResponse response = eventService.createEvent(
                 new EventRequest("Live Jazz Night", "An evening of live jazz.",
-                        OffsetDateTime.parse("2026-10-01T17:00:00Z"), 7L),
+                        OffsetDateTime.parse("2026-10-01T17:00:00Z"), 7L, null),
                 VENUE_EMAIL);
 
         assertThat(response.id()).isEqualTo(42L);
@@ -93,6 +116,8 @@ class EventServiceTest {
         assertThat(response.venueId()).isEqualTo(1L);
         assertThat(response.venueEmail()).isEqualTo(VENUE_EMAIL);
         assertThat(response.venueName()).isEqualTo(VENUE_NAME);
+        assertThat(response.genres()).isEmpty();
+        assertThat(response.mainGenre()).isNull();
 
         ArgumentCaptor<Event> captor = ArgumentCaptor.forClass(Event.class);
         verify(eventRepository).save(captor.capture());
@@ -101,11 +126,94 @@ class EventServiceTest {
     }
 
     @Test
+    void createEvent_withGenres_persistsRequestOrderAsPositionsAndMarksPositionOneAsMain() {
+        given(userRepository.findByEmail(VENUE_EMAIL)).willReturn(Optional.of(venue()));
+        given(cityRepository.findById(7L)).willReturn(Optional.of(city()));
+        // findAllById deliberately returns the genres out of request order.
+        given(genreRepository.findAllById(List.of(1L, 2L)))
+                .willReturn(List.of(genre(2L, "House"), genre(1L, "Amapiano")));
+        given(eventRepository.save(any(Event.class))).willAnswer(invocation -> {
+            Event event = invocation.getArgument(0);
+            event.setId(42L);
+            return event;
+        });
+
+        EventResponse response = eventService.createEvent(
+                new EventRequest("Live Jazz Night", null,
+                        OffsetDateTime.parse("2026-10-01T19:00:00+02:00"), 7L, List.of(1L, 2L)),
+                VENUE_EMAIL);
+
+        assertThat(response.genres()).extracting(EventGenreResponse::genreId).containsExactly(1L, 2L);
+        assertThat(response.genres()).extracting(EventGenreResponse::genreName).containsExactly("Amapiano", "House");
+        assertThat(response.genres()).extracting(EventGenreResponse::position).containsExactly(1, 2);
+        assertThat(response.mainGenre()).isEqualTo(new EventGenreResponse(1L, "Amapiano", 1));
+
+        ArgumentCaptor<Event> captor = ArgumentCaptor.forClass(Event.class);
+        verify(eventRepository).save(captor.capture());
+        assertThat(captor.getValue().getGenres())
+                .extracting(EventGenre::getGenre)
+                .extracting(Genre::getId)
+                .containsExactly(1L, 2L);
+        assertThat(captor.getValue().getGenres())
+                .extracting(EventGenre::getPosition)
+                .containsExactly(1, 2);
+    }
+
+    @Test
+    void createEvent_throws400ForDuplicateGenreIds() {
+        given(userRepository.findByEmail(VENUE_EMAIL)).willReturn(Optional.of(venue()));
+        given(cityRepository.findById(7L)).willReturn(Optional.of(city()));
+
+        assertThatThrownBy(() -> eventService.createEvent(
+                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, List.of(1L, 1L)),
+                VENUE_EMAIL))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Duplicate genre ids")
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        verify(eventRepository, never()).save(any(Event.class));
+    }
+
+    @Test
+    void createEvent_throws400ForUnknownGenreId() {
+        given(userRepository.findByEmail(VENUE_EMAIL)).willReturn(Optional.of(venue()));
+        given(cityRepository.findById(7L)).willReturn(Optional.of(city()));
+        given(genreRepository.findAllById(List.of(1L, 99L))).willReturn(List.of(genre(1L, "Amapiano")));
+
+        assertThatThrownBy(() -> eventService.createEvent(
+                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, List.of(1L, 99L)),
+                VENUE_EMAIL))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Unknown genre id: 99")
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        verify(eventRepository, never()).save(any(Event.class));
+    }
+
+    @Test
+    void createEvent_throws400ForMoreThanThreeGenreIds() {
+        given(userRepository.findByEmail(VENUE_EMAIL)).willReturn(Optional.of(venue()));
+        given(cityRepository.findById(7L)).willReturn(Optional.of(city()));
+
+        assertThatThrownBy(() -> eventService.createEvent(
+                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, List.of(1L, 2L, 3L, 4L)),
+                VENUE_EMAIL))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("at most 3 genres")
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        verify(eventRepository, never()).save(any(Event.class));
+    }
+
+    @Test
     void createEvent_throws401WhenAuthenticatedVenueNotFound() {
         given(userRepository.findByEmail(VENUE_EMAIL)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L), VENUE_EMAIL))
+                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, null), VENUE_EMAIL))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
                         .isEqualTo(HttpStatus.UNAUTHORIZED));
@@ -120,7 +228,7 @@ class EventServiceTest {
         given(cityRepository.findById(7L)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L), VENUE_EMAIL))
+                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, null), VENUE_EMAIL))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
                         .isEqualTo(HttpStatus.BAD_REQUEST));
@@ -129,7 +237,7 @@ class EventServiceTest {
     }
 
     @Test
-    void getEvents_mapsPageToResponse() {
+    void getEvents_appliesSpecificationAndSortsByEventDateAscending() {
         Event event = Event.builder()
                 .id(42L)
                 .venue(venue())
@@ -138,9 +246,9 @@ class EventServiceTest {
                 .eventDate(OffsetDateTime.parse("2026-10-01T19:00:00+02:00"))
                 .build();
         Page<Event> page = new PageImpl<>(List.of(event), PageRequest.of(0, 10), 1);
-        given(eventRepository.findAll(any(Pageable.class))).willReturn(page);
+        given(eventRepository.findAll(any(Specification.class), any(Pageable.class))).willReturn(page);
 
-        Page<EventResponse> response = eventService.getEvents(0, 10, null);
+        Page<EventResponse> response = eventService.getEvents(0, 10, EventFilter.empty());
 
         assertThat(response.getTotalElements()).isEqualTo(1);
         EventResponse mapped = response.getContent().get(0);
@@ -150,11 +258,15 @@ class EventServiceTest {
         assertThat(mapped.cityName()).isEqualTo("Cape Town");
         assertThat(mapped.venueEmail()).isEqualTo(VENUE_EMAIL);
         assertThat(mapped.venueName()).isEqualTo(VENUE_NAME);
-        verify(eventRepository, never()).findByCityId(any(), any(Pageable.class));
+
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(eventRepository).findAll(any(Specification.class), pageableCaptor.capture());
+        assertThat(pageableCaptor.getValue().getSort().getOrderFor("eventDate").getDirection())
+                .isEqualTo(Sort.Direction.ASC);
     }
 
     @Test
-    void getEvents_withCityId_usesFilteredQueryAndKeepsTotalsFromFilter() {
+    void getEvents_withCityAndGenreFilter_usesSpecificationAndKeepsTotalsFromFilter() {
         Event event = Event.builder()
                 .id(42L)
                 .venue(venue())
@@ -163,19 +275,47 @@ class EventServiceTest {
                 .eventDate(OffsetDateTime.parse("2026-10-01T19:00:00+02:00"))
                 .build();
         Page<Event> page = new PageImpl<>(List.of(event), PageRequest.of(0, 1), 5);
-        given(eventRepository.findByCityId(eq(7L), any(Pageable.class))).willReturn(page);
+        given(eventRepository.findAll(any(Specification.class), any(Pageable.class))).willReturn(page);
 
-        Page<EventResponse> response = eventService.getEvents(0, 1, 7L);
+        Page<EventResponse> response = eventService.getEvents(0, 1, new EventFilter(7L, 3L));
 
         assertThat(response.getTotalElements()).isEqualTo(5);
         assertThat(response.getTotalPages()).isEqualTo(5);
         assertThat(response.getContent()).hasSize(1);
         assertThat(response.getContent().get(0).cityId()).isEqualTo(7L);
 
-        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
-        verify(eventRepository).findByCityId(eq(7L), pageableCaptor.capture());
-        assertThat(pageableCaptor.getValue().getSort().getOrderFor("eventDate").getDirection())
-                .isEqualTo(Sort.Direction.ASC);
-        verify(eventRepository, never()).findAll(any(Pageable.class));
+        ArgumentCaptor<Specification<Event>> specificationCaptor = ArgumentCaptor.forClass(Specification.class);
+        verify(eventRepository).findAll(specificationCaptor.capture(), any(Pageable.class));
+        assertThat(specificationCaptor.getValue()).isNotNull();
+    }
+
+    @Test
+    void getFilters_returnsGenresCitiesAndDateRangeNormalizedToSast() {
+        given(genreService.getGenres()).willReturn(List.of(new GenreResponse(1L, "Amapiano")));
+        given(cityService.getCities()).willReturn(List.of(new CityResponse(7L, "Cape Town")));
+        given(eventRepository.findMinEventDate()).willReturn(OffsetDateTime.parse("2026-10-01T17:00:00Z"));
+        given(eventRepository.findMaxEventDate()).willReturn(OffsetDateTime.parse("2026-10-30T17:00:00Z"));
+
+        EventFiltersResponse filters = eventService.getFilters();
+
+        assertThat(filters.genres()).containsExactly(new GenreResponse(1L, "Amapiano"));
+        assertThat(filters.cities()).containsExactly(new CityResponse(7L, "Cape Town"));
+        assertThat(filters.dateRange()).isEqualTo(new EventDateRangeResponse(
+                OffsetDateTime.parse("2026-10-01T19:00:00+02:00"),
+                OffsetDateTime.parse("2026-10-30T19:00:00+02:00")));
+    }
+
+    @Test
+    void getFilters_returnsNullDateRangeWhenThereAreNoEvents() {
+        given(genreService.getGenres()).willReturn(List.of());
+        given(cityService.getCities()).willReturn(List.of());
+        given(eventRepository.findMinEventDate()).willReturn(null);
+        given(eventRepository.findMaxEventDate()).willReturn(null);
+
+        EventFiltersResponse filters = eventService.getFilters();
+
+        assertThat(filters.genres()).isEmpty();
+        assertThat(filters.cities()).isEmpty();
+        assertThat(filters.dateRange()).isNull();
     }
 }
