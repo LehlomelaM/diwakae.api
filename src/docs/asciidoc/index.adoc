@@ -23,11 +23,14 @@ fails to build if the API and its documentation ever disagree.
 * Errors are returned with the appropriate HTTP status and a JSON body (see <<error-response>>).
 * Requests rejected by Spring Security before reaching a controller -- a missing/invalid token
   (`401`) or an authenticated caller lacking the required role (`403`) -- return an *empty* body.
-* CORS is enabled for the browser frontend (`diwakae.ui`). The allow-list is configured with
-  `app.cors.allowed-origins` (a comma-separated list, overridable with the `CORS_ALLOWED_ORIGINS`
-  environment variable) and defaults to the Vite dev server, `http://localhost:5173`. Allowed
-  methods are `GET` and `POST`, allowed request headers are `Authorization` and `Content-Type`, and
-  credentials are disabled.
+* CORS is enabled for the browser frontend (`diwakae.ui`). Production uses an explicit exact-origin
+  allow-list configured with `app.cors.allowed-origins` (a comma-separated list, overridable with
+  the `CORS_ALLOWED_ORIGINS` environment variable) and defaults to the Vite dev server,
+  `http://localhost:5173`. The `dev` profile (the local default) additionally permits
+  `http://localhost:*` through `app.cors.allowed-origin-patterns`, set in
+  `application-dev.properties`, so the Vite dev server can use any local port; the concrete origin
+  is echoed back and a `*` wildcard is never used. Allowed methods are `GET` and `POST`, allowed
+  request headers are `Authorization` and `Content-Type`, and credentials are disabled.
 
 == Error response
 
