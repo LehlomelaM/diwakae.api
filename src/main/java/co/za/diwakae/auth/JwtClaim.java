@@ -6,7 +6,8 @@ import lombok.RequiredArgsConstructor;
 @Getter
 @RequiredArgsConstructor
 public enum JwtClaim {
-    ROLE("role");
+    ROLE("role"),
+    UID("uid");
 
     private final String key;
 }

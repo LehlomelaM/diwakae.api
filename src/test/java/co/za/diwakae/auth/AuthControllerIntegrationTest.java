@@ -104,8 +104,11 @@ class AuthControllerIntegrationTest {
 
         String token = JsonPath.read(body, "$.token");
 
+        User saved = userRepository.findByEmail(EMAIL).orElseThrow();
         assertThat(jwtService.extractEmail(token)).isEqualTo(EMAIL);
         assertThat(jwtService.extractRole(token)).isEqualTo(Role.VENUE.name());
+        assertThat(jwtService.parse(token))
+                .contains(new AuthenticatedUser(saved.getId(), EMAIL, Role.VENUE));
     }
 
     @Test
@@ -148,6 +151,8 @@ class AuthControllerIntegrationTest {
         assertThat(jwtService.extractRole(token)).isEqualTo(Role.USER.name());
 
         User registered = userRepository.findByEmail("new@example.com").orElseThrow();
+        assertThat(jwtService.parse(token))
+                .contains(new AuthenticatedUser(registered.getId(), "new@example.com", Role.USER));
         assertThat(registered.getRole()).isEqualTo(Role.USER);
         assertThat(registered.getName()).isEqualTo("New User");
         assertThat(passwordEncoder.matches("Secret123!", registered.getPasswordHash())).isTrue();

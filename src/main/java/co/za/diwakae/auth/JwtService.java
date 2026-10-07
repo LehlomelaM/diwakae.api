@@ -7,12 +7,14 @@ import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import java.util.Optional;
 
 @Service
 public class JwtService {
@@ -32,10 +34,54 @@ public class JwtService {
         return Jwts.builder()
                 .subject(user.getEmail())
                 .claim(JwtClaim.ROLE.getKey(), user.getRole().name())
+                .claim(JwtClaim.UID.getKey(), user.getId())
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(now.plusMillis(expirationMs)))
                 .signWith(secretKey)
                 .compact();
+    }
+
+    /**
+     * Verifies the token's signature and expiry exactly once and returns the typed principal.
+     * Returns {@link Optional#empty()} for any invalid, expired, malformed, or missing-claim token.
+     */
+    public Optional<AuthenticatedUser> parse(String token) {
+        if (token == null) {
+            return Optional.empty();
+        }
+        try {
+            Claims claims = Jwts.parser()
+                    .verifyWith(secretKey)
+                    .build()
+                    .parseSignedClaims(token)
+                    .getPayload();
+
+            String email = claims.getSubject();
+            String role = claims.get(JwtClaim.ROLE.getKey(), String.class);
+            Long id = toLong(claims.get(JwtClaim.UID.getKey()));
+
+            if (email == null || role == null || id == null) {
+                return Optional.empty();
+            }
+
+            return Optional.of(new AuthenticatedUser(id, email, Role.valueOf(role)));
+        } catch (JwtException | IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+
+    private Long toLong(Object value) {
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        if (value instanceof String string) {
+            try {
+                return Long.valueOf(string);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return null;
     }
 
     public boolean validateToken(String token) {

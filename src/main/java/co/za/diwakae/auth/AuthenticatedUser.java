@@ -1,4 +1,6 @@
 package co.za.diwakae.auth;
 
-public record AuthenticatedUser(Long id, String email, String role) {
+import co.za.diwakae.user.Role;
+
+public record AuthenticatedUser(Long id, String email, Role role) {
 }

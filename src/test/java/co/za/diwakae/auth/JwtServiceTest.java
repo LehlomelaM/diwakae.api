@@ -1,9 +1,16 @@
 package co.za.diwakae.auth;
 
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.Test;
 
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
+
+import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Date;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -24,17 +31,99 @@ class JwtServiceTest {
     }
 
     @Test
-    void generateToken_embedsEmailAsSubjectAndRoleAsClaim() {
+    void generateToken_embedsEmailAsSubjectAndRoleAndUidAsClaims() {
         String token = jwtService.generateToken(user());
 
         assertThat(jwtService.extractEmail(token)).isEqualTo("venue@example.com");
         assertThat(jwtService.extractRole(token)).isEqualTo("VENUE");
+        assertThat(jwtService.parse(token)).contains(new AuthenticatedUser(1L, "venue@example.com", Role.VENUE));
+    }
+
+    @Test
+    void parse_returnsTypedPrincipalForValidToken() {
+        String token = jwtService.generateToken(user());
+
+        assertThat(jwtService.parse(token))
+                .contains(new AuthenticatedUser(1L, "venue@example.com", Role.VENUE));
+    }
+
+    @Test
+    void parse_returnsEmptyForTamperedToken() {
+        String token = jwtService.generateToken(user());
+        String tampered = token.substring(0, token.length() - 1) + (token.endsWith("a") ? "b" : "a");
+
+        assertThat(jwtService.parse(tampered)).isEmpty();
+    }
+
+    @Test
+    void parse_returnsEmptyForExpiredToken() {
+        JwtService expired = new JwtService(SECRET, -1000L);
+        String token = expired.generateToken(user());
+
+        assertThat(expired.parse(token)).isEmpty();
+    }
+
+    @Test
+    void parse_returnsEmptyForGarbageToken() {
+        assertThat(jwtService.parse("not-a-jwt")).isEmpty();
+    }
+
+    @Test
+    void parse_returnsEmptyForNullToken() {
+        assertThat(jwtService.parse(null)).isEmpty();
+    }
+
+    @Test
+    void parse_returnsEmptyWhenUidClaimMissing() {
+        SecretKey key = Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8));
+        Instant now = Instant.now();
+        String token = Jwts.builder()
+                .subject("venue@example.com")
+                .claim(JwtClaim.ROLE.getKey(), Role.VENUE.name())
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusMillis(EXPIRATION_MS)))
+                .signWith(key)
+                .compact();
+
+        assertThat(jwtService.parse(token)).isEmpty();
+    }
+
+    @Test
+    void parse_returnsEmptyWhenRoleClaimInvalid() {
+        SecretKey key = Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8));
+        Instant now = Instant.now();
+        String token = Jwts.builder()
+                .subject("venue@example.com")
+                .claim(JwtClaim.ROLE.getKey(), "ADMIN")
+                .claim(JwtClaim.UID.getKey(), 1L)
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusMillis(EXPIRATION_MS)))
+                .signWith(key)
+                .compact();
+
+        assertThat(jwtService.parse(token)).isEmpty();
+    }
+
+    @Test
+    void parse_readsUidWhenSerializedAsString() {
+        SecretKey key = Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8));
+        Instant now = Instant.now();
+        String token = Jwts.builder()
+                .subject("venue@example.com")
+                .claim(JwtClaim.ROLE.getKey(), Role.USER.name())
+                .claim(JwtClaim.UID.getKey(), "42")
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusMillis(EXPIRATION_MS)))
+                .signWith(key)
+                .compact();
+
+        assertThat(jwtService.parse(token))
+                .contains(new AuthenticatedUser(42L, "venue@example.com", Role.USER));
     }
 
     @Test
     void validateToken_returnsTrueForValidToken() {
         String token = jwtService.generateToken(user());
-        System.out.println("token = " + token);
         assertThat(jwtService.validateToken(token)).isTrue();
     }
 

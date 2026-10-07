@@ -34,18 +34,19 @@ class JwtAuthenticationFilterTest {
     }
 
     private String token(Role role, String email) {
-        return jwtService.generateToken(User.builder().email(email).role(role).build());
+        return jwtService.generateToken(User.builder().id(7L).email(email).role(role).build());
     }
 
     @Test
-    void validToken_populatesSecurityContextWithRoleAuthority() throws Exception {
+    void validToken_populatesSecurityContextWithTypedPrincipal() throws Exception {
         request.addHeader("Authorization", "Bearer " + token(Role.VENUE, "venue@example.com"));
 
         filter.doFilter(request, response, chain);
 
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         assertThat(authentication).isNotNull();
-        assertThat(authentication.getName()).isEqualTo("venue@example.com");
+        assertThat(authentication.getPrincipal())
+                .isEqualTo(new AuthenticatedUser(7L, "venue@example.com", Role.VENUE));
         assertThat(authentication.getAuthorities())
                 .extracting(GrantedAuthority::getAuthority)
                 .containsExactly("ROLE_VENUE");
