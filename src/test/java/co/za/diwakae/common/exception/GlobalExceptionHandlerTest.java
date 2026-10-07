@@ -1,0 +1,174 @@
+package co.za.diwakae.common.exception;
+
+import co.za.diwakae.common.ErrorMessages;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.restdocs.RestDocumentationContextProvider;
+import org.springframework.restdocs.RestDocumentationExtension;
+import org.springframework.restdocs.payload.FieldDescriptor;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.document;
+import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.documentationConfiguration;
+import static org.springframework.restdocs.payload.PayloadDocumentation.fieldWithPath;
+import static org.springframework.restdocs.payload.PayloadDocumentation.responseFields;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@ExtendWith(RestDocumentationExtension.class)
+class GlobalExceptionHandlerTest {
+
+    private static final FieldDescriptor[] ERROR_RESPONSE = new FieldDescriptor[] {
+            fieldWithPath("timestamp").description("ISO 8601 instant the error occurred"),
+            fieldWithPath("status").description("HTTP status code"),
+            fieldWithPath("error").description("HTTP reason phrase"),
+            fieldWithPath("message").description("Human-readable detail; validation errors join each field as `field: message`")
+    };
+
+    private MockMvc mockMvc;
+
+    @BeforeEach
+    void setUp(RestDocumentationContextProvider restDocumentation) {
+        mockMvc = MockMvcBuilders.standaloneSetup(new ThrowingController())
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .apply(documentationConfiguration(restDocumentation))
+                .build();
+    }
+
+    @Test
+    void validationError_mapsTo400WithFieldMessages() throws Exception {
+        mockMvc.perform(post("/test/validation")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value(containsString("name:")));
+    }
+
+    @Test
+    void malformedBody_mapsTo400() throws Exception {
+        mockMvc.perform(post("/test/malformed")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{ not-json"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.MALFORMED_REQUEST_BODY));
+    }
+
+    @Test
+    void badCredentials_mapsTo401() throws Exception {
+        mockMvc.perform(post("/test/bad-credentials"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.error").value("Unauthorized"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.INVALID_CREDENTIALS));
+    }
+
+    @Test
+    void responseStatus4xx_keepsDeveloperReason() throws Exception {
+        mockMvc.perform(post("/test/status-4xx"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value("A developer-authored reason"));
+    }
+
+    @Test
+    void responseStatus5xx_returnsGenericMessageAndDoesNotLeakReason() throws Exception {
+        mockMvc.perform(post("/test/status-5xx"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.error").value("Internal Server Error"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.INTERNAL_SERVER_ERROR))
+                .andExpect(content().string(not(containsString("sensitive internal detail"))));
+    }
+
+    @Test
+    void unhandledException_mapsTo500WithoutLeakingMessage() throws Exception {
+        mockMvc.perform(post("/test/boom"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.error").value("Internal Server Error"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.INTERNAL_SERVER_ERROR))
+                .andExpect(content().string(not(containsString("sensitive internal detail"))))
+                .andDo(document("errors-internal-server", responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
+    void noResourceFound_mapsTo404NotInternalServerError() throws Exception {
+        mockMvc.perform(post("/test/not-found"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("Not Found"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.NOT_FOUND))
+                .andDo(document("errors-not-found", responseFields(ERROR_RESPONSE)));
+    }
+
+    @RestController
+    static class ThrowingController {
+
+        @PostMapping("/test/validation")
+        void validation(@Valid @RequestBody Payload payload) {
+            // never reached for invalid payloads
+        }
+
+        @PostMapping("/test/malformed")
+        void malformed(@RequestBody Payload payload) {
+            // never reached for malformed bodies
+        }
+
+        @PostMapping("/test/bad-credentials")
+        void badCredentials() {
+            throw new BadCredentialsException("Invalid credentials");
+        }
+
+        @PostMapping("/test/status-4xx")
+        void status4xx() {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A developer-authored reason");
+        }
+
+        @PostMapping("/test/status-5xx")
+        void status5xx() {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "sensitive internal detail");
+        }
+
+        @PostMapping("/test/boom")
+        void boom() {
+            throw new RuntimeException("sensitive internal detail");
+        }
+
+        @PostMapping("/test/not-found")
+        void notFound() throws NoResourceFoundException {
+            throw new NoResourceFoundException(HttpMethod.POST, "/test/not-found", "/test/not-found");
+        }
+    }
+
+    record Payload(@NotBlank(message = "must not be blank") String name) {
+    }
+}
