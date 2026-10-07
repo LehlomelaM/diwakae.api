@@ -8,16 +8,20 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
+@ActiveProfiles("dev")
 class SecurityConfigTest {
 
     @Autowired
@@ -36,7 +40,7 @@ class SecurityConfigTest {
     }
 
     private String token(Role role, String email) {
-        return jwtService.generateToken(User.builder().email(email).role(role).build());
+        return jwtService.generateToken(User.builder().id(1L).email(email).role(role).build());
     }
 
     @Test
@@ -92,5 +96,32 @@ class SecurityConfigTest {
         mockMvc.perform(post("/api/events")
                         .header("Authorization", "Bearer " + token(Role.USER, "user@example.com")))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void corsPreflight_fromAllowedOrigin_returnsAllowOriginHeader() throws Exception {
+        mockMvc.perform(options("/api/events")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
+    }
+
+    @Test
+    void corsPreflight_fromDisallowedOrigin_hasNoAllowOriginHeader() throws Exception {
+        mockMvc.perform(options("/api/events")
+                        .header("Origin", "http://evil.example.com")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+    }
+
+    @Test
+    void corsPreflight_fromLocalhostAnyPort_isAllowedInDevProfile() throws Exception {
+        mockMvc.perform(options("/api/events")
+                        .header("Origin", "http://localhost:54321")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isOk())
+                // The dev pattern echoes the concrete origin, never a "*" wildcard.
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:54321"));
     }
 }

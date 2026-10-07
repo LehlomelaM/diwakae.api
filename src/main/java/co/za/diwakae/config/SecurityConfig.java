@@ -2,16 +2,22 @@ package co.za.diwakae.config;
 
 import co.za.diwakae.auth.JwtAuthenticationFilter;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+
+import java.util.List;
 
 @Configuration
 public class SecurityConfig {
@@ -19,6 +25,7 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtAuthenticationFilter jwtAuthenticationFilter) throws Exception {
         return http
+                .cors(Customizer.withDefaults())
                 .csrf(csrf -> csrf.disable())
                 .headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -45,6 +52,47 @@ public class SecurityConfig {
         FilterRegistrationBean<JwtAuthenticationFilter> registration = new FilterRegistrationBean<>(filter);
         registration.setEnabled(false);
         return registration;
+    }
+
+    /**
+     * CORS for the browser frontend. Spring Security picks this bean up automatically and wires
+     * it into the chain via {@code .cors(Customizer.withDefaults())}; no {@code CorsFilter}
+     * servlet bean is registered (that would run CORS twice).
+     *
+     * <p>{@code app.cors.allowed-origins} is the exact origin allow-list used everywhere,
+     * production included. {@code app.cors.allowed-origin-patterns} is empty by default and is
+     * only populated by {@code application-dev.properties} (profile {@code dev}), where it adds
+     * {@code http://localhost:*} so the Vite dev server can use any local port. Patterns are
+     * never {@code "*"}.
+     */
+    @Bean
+    public UrlBasedCorsConfigurationSource corsConfigurationSource(
+            @Value("${app.cors.allowed-origins:http://localhost:5173}") List<String> allowedOrigins,
+            @Value("${app.cors.allowed-origin-patterns:}") List<String> allowedOriginPatterns) {
+        return buildCorsConfigurationSource(allowedOrigins, allowedOriginPatterns);
+    }
+
+    /**
+     * Builds the CORS source from an exact allow-list plus optional origin patterns. Package-private
+     * so tests can exercise the exact-origin (production-style) and pattern (dev) behaviour without
+     * booting a profile-specific context.
+     */
+    static UrlBasedCorsConfigurationSource buildCorsConfigurationSource(
+            List<String> allowedOrigins, List<String> allowedOriginPatterns) {
+        CorsConfiguration configuration = new CorsConfiguration();
+        configuration.setAllowedOrigins(allowedOrigins);
+        if (!allowedOriginPatterns.isEmpty()) {
+            configuration.setAllowedOriginPatterns(allowedOriginPatterns);
+        }
+        configuration.setAllowedMethods(List.of("GET", "POST"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+        // Origins are explicit allow-list entries, so we must not send credentials; never
+        // combine allowCredentials(true) with a wildcard origin.
+        configuration.setAllowCredentials(false);
+
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/**", configuration);
+        return source;
     }
 
     @Bean
