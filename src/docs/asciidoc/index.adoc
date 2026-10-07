@@ -23,14 +23,46 @@ fails to build if the API and its documentation ever disagree.
 * Errors are returned with the appropriate HTTP status and a JSON body (see <<error-response>>).
 * Requests rejected by Spring Security before reaching a controller -- a missing/invalid token
   (`401`) or an authenticated caller lacking the required role (`403`) -- return an *empty* body.
+* CORS is enabled for the browser frontend (`diwakae.ui`). The allow-list is configured with
+  `app.cors.allowed-origins` (a comma-separated list, overridable with the `CORS_ALLOWED_ORIGINS`
+  environment variable) and defaults to the Vite dev server, `http://localhost:5173`. Allowed
+  methods are `GET` and `POST`, allowed request headers are `Authorization` and `Content-Type`, and
+  credentials are disabled.
 
 == Error response
 
-Handled exceptions return a JSON body with this shape:
+Handled exceptions return a JSON body with the standard `ErrorResponse` shape, documented from the
+common error-handling test:
+
+include::{snippets}/errors-internal-server/response-fields.adoc[]
+
+For example, an invalid registration returns:
 
 include::{snippets}/auth-register-validation/response-body.adoc[]
 
-include::{snippets}/auth-register-validation/response-fields.adoc[]
+The status codes the API can produce are:
+
+* `400` -- validation failures (the `message` joins each field as `field: message`), malformed
+  request bodies, a missing or empty `genreIds` list, unknown city/genre ids, duplicate genre ids,
+  and more than three genres.
+* `401` -- bad credentials (`Invalid credentials`). Requests rejected by Spring Security before
+  reaching a controller also return `401`, but with an *empty* body (see <<_conventions>>).
+* `403` -- an authenticated caller lacking the required role, with an *empty* body
+  (see <<_conventions>>).
+* `404` -- an unknown path that reaches Spring MVC, with the message `Not found` (a request that
+  Spring Security rejects first still returns the empty-body `401`/`403` described above).
+* `409` -- a registration whose email is already registered.
+* `500` -- an unhandled exception or a 5xx `ResponseStatusException`, with the generic message
+  `Internal server error`. The internal detail / developer-authored 5xx reason is logged
+  server-side and never placed in the body.
+
+An unknown path returns a `404` body:
+
+include::{snippets}/errors-not-found/response-body.adoc[]
+
+A `500` returns a generic body with no internal detail:
+
+include::{snippets}/errors-internal-server/response-body.adoc[]
 
 == Authentication
 
@@ -103,8 +135,8 @@ Public. Returns all genres sorted by `name` ascending. Use a genre `id` in the `
 create-event request or as the `genreId` feed filter.
 
 The `dev` profile seeds a starter set of genres (`Amapiano`, `Afro beats`, `Kwaito`, `House`,
-`hip-hop`, `jazz`) from `src/main/resources/import.sql`; production (`ddl-auto=validate`) does not
-run that seed.
+`hip-hop`, `jazz`, `Other`) from `src/main/resources/import.sql`; production (`ddl-auto=validate`)
+does not run that seed.
 
 include::{snippets}/genres-list/http-request.adoc[]
 
@@ -131,10 +163,12 @@ include::{snippets}/events-create-success/request-fields.adoc[]
 `eventDate` is normalized to the SAST `+02:00` offset on storage and in the response
 (for example `"2026-10-01T17:00:00Z"` is returned as `"2026-10-01T19:00:00+02:00"`).
 
-`genreIds` is an optional ordered list of genre ids, capped at 3. Position 1 is the "main" genre by
-display convention only -- there is no separate main flag and no business rule attached to it. Every
-id must reference an existing genre (see <<_list_genres>>); an unknown id is rejected with `400`, as
-are duplicate ids and more than 3 ids. When omitted, the event simply has no genres.
+`genreIds` is a required ordered list of genre ids, with **at least 1 and at most 3** entries.
+Omitting the field or sending an empty list is rejected with `400`
+(`genreIds: must contain at least 1 genre id`). Position 1 is the "main" genre by display convention
+only -- there is no separate main flag and no business rule attached to it. Every id must reference an
+existing genre (see <<_list_genres>>); an unknown id is rejected with `400`, as are duplicate ids and
+more than 3 ids.
 
 Success response:
 
@@ -143,11 +177,17 @@ include::{snippets}/events-create-success/http-response.adoc[]
 include::{snippets}/events-create-success/response-fields.adoc[]
 
 The response lists the genres in position order (`genres`: `genreId`, `genreName`, `position`) and
-repeats the position-1 entry as a convenience `mainGenre` (or `null` when the event has no genres).
+repeats the position-1 entry as a convenience `mainGenre`. Because creating an event always supplies
+at least one genre, `mainGenre` is present for newly created events; it would only be `null` for a
+legacy event stored without any genres.
 
 Validation error:
 
 include::{snippets}/events-create-validation/http-response.adoc[]
+
+Missing/empty genre ids (`400`):
+
+include::{snippets}/events-create-missing-genre/http-response.adoc[]
 
 Unknown city id (`400`):
 
@@ -175,7 +215,8 @@ include::{snippets}/events-create-forbidden/http-response.adoc[]
 
 === List events (feed)
 
-Public. Returns a paginated list of all events, sorted by `eventDate` ascending.
+Public. Returns a paginated list of events, sorted by `eventDate` ascending. By default the feed is
+*upcoming*: only events on or after the current instant are returned.
 
 include::{snippets}/events-list-success/http-request.adoc[]
 
@@ -183,10 +224,15 @@ Query parameters:
 
 include::{snippets}/events-list-success/query-parameters.adoc[]
 
-`cityId` and `genreId` are optional `Long` query parameters and compose with AND. When supplied, only
-events in that city and/or carrying that genre are returned, and the pagination totals
-(`totalElements`, `totalPages`) are computed over the filtered set. An unknown `cityId` or `genreId`
-yields an empty page (`totalElements` and `totalPages` of `0`) rather than an error.
+`upcoming` is a boolean that defaults to `true`. Set `upcoming=false` to include past events as
+well; the `eventDate` ordering is unchanged either way. `size` defaults to `10` and is silently
+capped at `50`: values above the cap are clamped to `50` (and values below `1` are clamped to `1`).
+
+`cityId` and `genreId` are optional `Long` query parameters and compose with AND, as does
+`upcoming`. When supplied, only events in that city and/or carrying that genre are returned, and the
+pagination totals (`totalElements`, `totalPages`) are computed over the filtered set. An unknown
+`cityId` or `genreId` yields an empty page (`totalElements` and `totalPages` of `0`) rather than an
+error.
 
 Success response:
 
@@ -208,7 +254,7 @@ include::{snippets}/events-list-filtered-by-city/response-fields.adoc[]
 ==== Filter by genre
 
 `genreId=<id>` returns only events carrying that genre. All filters share one composable mechanism,
-so future filters (for example a date range or "upcoming") plug into the same feed endpoint.
+so future filters (for example a date range) plug into the same feed endpoint.
 
 include::{snippets}/events-list-filtered-by-genre/http-request.adoc[]
 

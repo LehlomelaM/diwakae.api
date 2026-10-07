@@ -17,8 +17,11 @@ The endpoint summaries below are a quick index only. The rendered document is th
 | `GET` | `/api/cities` | Public | `CityControllerIntegrationTest` |
 | `GET` | `/api/genres` | Public | `GenreControllerIntegrationTest` |
 | `POST` | `/api/events` | `VENUE` role | `EventControllerIntegrationTest` |
-| `GET` | `/api/events?page=&size=&cityId=&genreId=` | Public | `EventControllerIntegrationTest` |
+| `GET` | `/api/events?page=&size=&cityId=&genreId=&upcoming=` | Public | `EventControllerIntegrationTest` |
 | `GET` | `/api/events/filters` | Public | `EventControllerIntegrationTest` |
 
-Conventions (content type, JWT bearer auth, roles, SAST timestamps, error body shape) are described
-in the generated document.
+The event feed returns upcoming events by default; pass `upcoming=false` to include past events.
+`size` defaults to `10` and is capped at `50`.
+
+Conventions (content type, JWT bearer auth, roles, SAST timestamps, CORS, error body shape) are
+described in the generated document.
