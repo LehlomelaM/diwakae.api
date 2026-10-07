@@ -3,6 +3,7 @@ package co.za.diwakae.event;
 import jakarta.persistence.criteria.JoinType;
 import org.springframework.data.jpa.domain.PredicateSpecification;
 
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -14,10 +15,10 @@ import java.util.List;
  * field here and a private predicate method; it does <em>not</em> mean adding a new query method or
  * endpoint.</p>
  */
-public record EventFilter(Long cityId, Long genreId) {
+public record EventFilter(Long cityId, Long genreId, boolean upcoming) {
 
     public static EventFilter empty() {
-        return new EventFilter(null, null);
+        return new EventFilter(null, null, false);
     }
 
     /**
@@ -32,6 +33,9 @@ public record EventFilter(Long cityId, Long genreId) {
         if (genreId != null) {
             specifications.add(genreId(genreId));
         }
+        if (upcoming) {
+            specifications.add(upcomingPredicate());
+        }
         return PredicateSpecification.allOf(specifications);
     }
 
@@ -41,5 +45,9 @@ public record EventFilter(Long cityId, Long genreId) {
 
     private static PredicateSpecification<Event> genreId(Long genreId) {
         return (from, cb) -> cb.equal(from.join("genres", JoinType.INNER).get("genre").get("id"), genreId);
+    }
+
+    private static PredicateSpecification<Event> upcomingPredicate() {
+        return (from, cb) -> cb.greaterThanOrEqualTo(from.<OffsetDateTime>get("eventDate"), OffsetDateTime.now());
     }
 }

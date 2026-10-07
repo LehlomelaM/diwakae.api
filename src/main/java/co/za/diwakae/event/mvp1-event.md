@@ -48,11 +48,21 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`.
 (`mvp1-specification.md:67`). Venue actions: create an event (Title, description, date, city)
 (`src/docs/API.md`; replaces the earlier `location` requirement in `mvp1-specification.md:11`).
 
-- [ ] Request body: `title`, `description`, `eventDate`, `cityId` (`src/docs/API.md`).
+- [ ] Request body: `title`, `description`, `eventDate`, `cityId`, `genreIds` (`src/docs/API.md`).
+- [ ] `genreIds` is required: every event must have **at least one genre** and at most **3**.
+      Omitting the field, sending an empty list, or sending more than 3 ids returns `400`. Duplicate
+      and unknown ids also return `400`.
 - [ ] `cityId` must reference an existing city; an unknown id returns `400` (`src/docs/API.md`).
 - [ ] Success returns `200` with the created event (`src/docs/API.md`).
 - [ ] Missing/invalid token returns `401` (`src/docs/API.md`).
 - [ ] Not a `VENUE` returns `403` (`src/docs/API.md`).
+
+## Genres
+
+- [ ] Every event carries 1-3 genres; `position 1` is the main genre by display convention, and the
+      response repeats it as `mainGenre` (never `null` for newly created events).
+- [ ] The union of all genres can be discovered via `GET /api/genres` and in `GET /api/events/filters`.
+- [ ] The dev seed (`import.sql`) includes an `Other` genre row as a catch-all option.
 
 ## Public feed
 

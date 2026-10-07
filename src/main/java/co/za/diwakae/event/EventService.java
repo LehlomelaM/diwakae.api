@@ -37,6 +37,7 @@ public class EventService {
 
     private static final ZoneOffset SAST = ZoneOffset.ofHours(2);
     private static final int MAX_GENRES = 3;
+    private static final int MAX_PAGE_SIZE = 50;
 
     private final EventRepository eventRepository;
     private final UserRepository userRepository;
@@ -60,8 +61,9 @@ public class EventService {
     }
 
     @Transactional
-    public EventResponse createEvent(EventRequest request, String venueEmail) {
-        User venue = venueByEmail(venueEmail);
+    public EventResponse createEvent(EventRequest request, Long venueId) {
+        User venue = userRepository.findById(venueId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated venue not found"));
         City city = cityById(request.cityId());
         List<Genre> genres = resolveGenres(request.genreIds());
 
@@ -86,7 +88,9 @@ public class EventService {
 
     @Transactional(readOnly = true)
     public Page<EventResponse> getEvents(int page, int size, EventFilter filter) {
-        PageRequest pageRequest = PageRequest.of(page, size, Sort.by("eventDate").ascending());
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+        PageRequest pageRequest = PageRequest.of(safePage, safeSize, Sort.by("eventDate").ascending());
         Specification<Event> specification = Specification.where(filter.toSpecification());
         return eventRepository.findAll(specification, pageRequest).map(this::toResponse);
     }
@@ -109,8 +113,10 @@ public class EventService {
     }
 
     private List<Genre> resolveGenres(List<Long> genreIds) {
+        // Bean Validation (@NotEmpty on EventRequest) catches this at the controller first; this guard
+        // is defense-in-depth so directory callers cannot create a genre-less event either.
         if (genreIds == null || genreIds.isEmpty()) {
-            return List.of();
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "An event must have at least one genre");
         }
         if (genreIds.size() > MAX_GENRES) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -132,11 +138,6 @@ public class EventService {
             ordered.add(genre);
         }
         return ordered;
-    }
-
-    private User venueByEmail(String venueEmail) {
-        return userRepository.findByEmail(venueEmail)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated venue not found"));
     }
 
     private City cityById(Long cityId) {

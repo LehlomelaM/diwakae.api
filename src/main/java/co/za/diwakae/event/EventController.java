@@ -1,5 +1,6 @@
 package co.za.diwakae.event;
 
+import co.za.diwakae.auth.AuthenticatedUser;
 import co.za.diwakae.event.dto.EventFiltersResponse;
 import co.za.diwakae.event.dto.EventRequest;
 import co.za.diwakae.event.dto.EventResponse;
@@ -22,8 +23,8 @@ public class EventController {
     @PostMapping
     public ResponseEntity<EventResponse> createEvent(
             @Valid @RequestBody EventRequest request,
-            @AuthenticationPrincipal String venueEmail) {
-        return ResponseEntity.ok(eventService.createEvent(request, venueEmail));
+            @AuthenticationPrincipal AuthenticatedUser venue) {
+        return ResponseEntity.ok(eventService.createEvent(request, venue.id()));
     }
 
     @GetMapping
@@ -31,8 +32,9 @@ public class EventController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(required = false) Long cityId,
-            @RequestParam(required = false) Long genreId) {
-        return ResponseEntity.ok(eventService.getEvents(page, size, new EventFilter(cityId, genreId)));
+            @RequestParam(required = false) Long genreId,
+            @RequestParam(defaultValue = "true") boolean upcoming) {
+        return ResponseEntity.ok(eventService.getEvents(page, size, new EventFilter(cityId, genreId, upcoming)));
     }
 
     @GetMapping("/filters")
