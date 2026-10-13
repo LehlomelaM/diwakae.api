@@ -37,6 +37,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/genres").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/events").hasRole("VENUE")
                         .requestMatchers("/h2-console/**").permitAll()
+                        // Public liveness probe for nginx/uptime monitoring; only the health
+                        // endpoint is exposed (management.endpoints.web.exposure.include).
+                        .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 .exceptionHandling(ex -> ex

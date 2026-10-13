@@ -19,9 +19,14 @@ The endpoint summaries below are a quick index only. The rendered document is th
 | `POST` | `/api/events` | `VENUE` role | `EventControllerIntegrationTest` |
 | `GET` | `/api/events?page=&size=&cityId=&genreId=&upcoming=` | Public | `EventControllerIntegrationTest` |
 | `GET` | `/api/events/filters` | Public | `EventControllerIntegrationTest` |
+| `GET` | `/actuator/health` | Public | `HealthEndpointIntegrationTest` |
 
 The event feed returns upcoming events by default; pass `upcoming=false` to include past events.
 `size` defaults to `10` and is capped at `50`.
+
+`/actuator/health` is the only non-`/api` endpoint in the public HTTP surface. It is a public
+liveness probe (no token) backing nginx and external uptime monitoring; it returns `200` with
+`status` `UP` while the service is healthy, and only the `health` actuator endpoint is exposed.
 
 Conventions (content type, JWT bearer auth, roles, SAST timestamps, CORS, error body shape) are
 described in the generated document.

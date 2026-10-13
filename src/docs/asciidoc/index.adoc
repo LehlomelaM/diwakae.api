@@ -67,6 +67,20 @@ A `500` returns a generic body with no internal detail:
 
 include::{snippets}/errors-internal-server/response-body.adoc[]
 
+== Health check
+
+`GET /actuator/health` is public -- it requires **no token** -- and answers `200` with `status` `UP`
+while the service is healthy. It exists as a liveness probe for the nginx reverse proxy and external
+uptime monitoring: a deployment is not considered live until it responds `UP`. Only the `health`
+actuator endpoint is exposed (`management.endpoints.web.exposure.include=health`); all other
+actuator endpoints are unavailable.
+
+include::{snippets}/health-check/http-request.adoc[]
+
+include::{snippets}/health-check/http-response.adoc[]
+
+include::{snippets}/health-check/response-fields.adoc[]
+
 == Authentication
 
 === Register
