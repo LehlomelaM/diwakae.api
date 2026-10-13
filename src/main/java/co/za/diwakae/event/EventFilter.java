@@ -10,10 +10,15 @@ import java.util.List;
 /**
  * The single, composable filter for the public event feed.
  *
- * <p>Every feed filter is expressed as one optional field on this record and translated into a
- * {@link PredicateSpecification}. Adding a new filter (date range, "upcoming", ...) means adding a
- * field here and a private predicate method; it does <em>not</em> mean adding a new query method or
- * endpoint.</p>
+ * <p>
+ * Every feed filter is expressed as one optional field on this record and
+ * translated into a
+ * {@link PredicateSpecification}. Adding a new filter (date range, "upcoming",
+ * ...) means adding a
+ * field here and a private predicate method; it does <em>not</em> mean adding a
+ * new query method or
+ * endpoint.
+ * </p>
  */
 public record EventFilter(Long cityId, Long genreId, boolean upcoming) {
 
@@ -22,7 +27,8 @@ public record EventFilter(Long cityId, Long genreId, boolean upcoming) {
     }
 
     /**
-     * Combines the active filter fields into a single predicate. Unset fields do not participate,
+     * Combines the active filter fields into a single predicate. Unset fields do
+     * not participate,
      * so an empty filter matches every event.
      */
     public PredicateSpecification<Event> toSpecification() {
