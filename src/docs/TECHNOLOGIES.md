@@ -9,7 +9,7 @@ Stack chosen for MVP1 (Event Board). Backend in this directory (`diwakae`), fron
 | Java (Temurin/JDK) | 21 LTS | Already installed on this machine at `/home/guest/Downloads/java/jdk-21.0.12.1+1`; `JAVA_HOME` set, `java`/`javac` on PATH. Used because it is the installed version and matches the Gradle toolchain (21). |
 | Spring Boot | 4.1.1 | Web, Data JPA, Security, Validation starters. |
 | Gradle | 9.7.1 | Run via the wrapper (`./gradlew`), no system Gradle needed. |
-| PostgreSQL driver | runtime | `runtimeOnly` driver used by the live production profile. |
+| PostgreSQL driver | runtime | `runtimeOnly` driver used by the live production profile (server: PostgreSQL 18.6). |
 | H2 | runtime | Dev in-memory database. |
 | Flyway | 12.4.0 (Boot-managed) | Prod schema migrations: `db/migration/V1__baseline.sql` baseline + `V2__seed_reference_data.sql` reference data; disabled in dev. |
 | Actuator | managed by Boot 4.1.1 | Public `GET /actuator/health` liveness probe for nginx and uptime monitoring. |
@@ -33,7 +33,7 @@ See [`H2.md`](H2.md) for connecting to the H2 console and troubleshooting.
 
 ## Production database (live)
 
-Production runs PostgreSQL on the same VPS as the API. The schema is created and evolved by
+Production runs PostgreSQL 18.6 on the same VPS as the API. The schema is created and evolved by
 Flyway migrations; Hibernate only validates it on boot.
 
 - `src/main/resources/application-prod.properties` reads the coordinates from environment

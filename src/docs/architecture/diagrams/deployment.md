@@ -22,7 +22,7 @@ flowchart LR
         monitor["External uptime monitor"]
         nginx["nginx :443<br/>Let's Encrypt TLS<br/>reverse proxy"]
         prodapi["diwakae.jar<br/>systemd, non-root service user<br/>127.0.0.1:8080"]
-        proddb[("PostgreSQL<br/>local to the box")]
+        proddb[("PostgreSQL 18.6<br/>local to the box")]
         ossec["OS hardening: UFW 22/80/443 only,<br/>fail2ban, unattended-upgrades, UTC"]
 
         prodhost -->|"HTTPS /api, CORS allow-list"| nginx
@@ -50,7 +50,7 @@ flowchart LR
 | JWT secret / lifetime | placeholder secret, 86 400 000 ms (24 h) | real secret via `APP_JWT_SECRET` env var | `application.properties:12-17` |
 | CORS origins | `http://localhost:5173` default plus `http://localhost:*` pattern | `CORS_ALLOWED_ORIGINS` env var (e.g. `https://app.<yourdomain>`) | `application.properties:19-24`, `application-dev.properties:13-17`, `config/SecurityConfig.java:65-76` |
 | Health probe | endpoint reachable directly | `GET /actuator/health` public through nginx | `application.properties:5-6`, `config/SecurityConfig.java:40-42` |
-| Artifact | `./gradlew bootRun` from source | `build/libs/diwakae.jar` under systemd as user `diwakae` | `build.gradle:76-78`, `src/docs/deployment.md:210-260` |
+| Artifact | `./gradlew bootRun` from source | `build/libs/diwakae.jar` under systemd as user `diwakae` | `build.gradle:76-78`, `src/docs/deployment.md:220-270` |
 
 ## Running it
 
@@ -76,14 +76,14 @@ PostgreSQL, nginx/TLS, backups, updates and rollback - is `src/docs/deployment.m
 - **Schema evolution is Flyway's job in prod.** `V1__baseline.sql` must match the JPA entities
   because `ddl-auto=validate` checks it on every boot; `V2__seed_reference_data.sql` carries the
   reference data. Fix forward with a new migration, never `flyway clean`, and `pg_dump` before a
-  release that contains a migration (`src/docs/deployment.md:323-336`).
+  release that contains a migration (`src/docs/deployment.md:333-346`).
 - **Loopback bind plus proxy.** Tomcat listens on `127.0.0.1:8080`, nginx is the only process that
   can reach it, and nginx terminates TLS for `api.<yourdomain>` and forwards `X-Forwarded-*`
-  (`application-prod.properties:11-12`, `src/docs/deployment.md:262-309`).
+  (`application-prod.properties:11-12`, `src/docs/deployment.md:272-319`).
 - **Health is the only exposed actuator endpoint**, permitted without a token so nginx and external
   uptime monitors can probe it (`application.properties:5-6`, `config/SecurityConfig.java:40-42`).
 - **OS level:** dedicated deploy user, key-only SSH with root login disabled, UFW allowing only
-  22/80/443, fail2ban, unattended-upgrades and timezone UTC (`src/docs/deployment.md:163-179`).
+  22/80/443, fail2ban, unattended-upgrades and timezone UTC (`src/docs/deployment.md:164-180`).
 - **JWT secret:** the committed placeholder in `application.properties:16` must not be used in
   prod; rotate via `APP_JWT_SECRET`, knowing that rotation invalidates every outstanding token
   (`application.properties:12-17`).

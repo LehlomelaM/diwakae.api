@@ -23,7 +23,7 @@ flowchart TB
     subgraph prod["Production - Ubuntu VPS, profile prod"]
         nginx["nginx reverse proxy<br/>:443 Let's Encrypt TLS"]
         prodapi["Spring Boot REST API<br/>diwakae.jar under systemd<br/>127.0.0.1:8080 loopback<br/>Flyway applies V1/V2 at boot"]
-        proddb[("PostgreSQL<br/>ddl-auto=validate")]
+        proddb[("PostgreSQL 18.6<br/>ddl-auto=validate")]
         monitor["External uptime monitor"]
     end
 
@@ -44,9 +44,9 @@ flowchart TB
 | React SPA | React 19.3.0, react-router-dom 6.30.6, @tanstack/react-query 5.104.1, Vite 7.3.6 | 5173 in dev | `diwakae.ui/package.json:14-19`, `diwakae.ui/vite.config.js:4-11` |
 | Vite dev server | Vite proxy `/api` -> `http://localhost:8080` | 5173 | `diwakae.ui/vite.config.js:6-10` |
 | Spring Boot REST API | Spring Boot 4.1.1, Spring Web/JPA/Security/Validation/Actuator, Java 21 | dev 8080; prod `127.0.0.1:8080` | `build.gradle:3,29-34`, `application.properties:3`, `application-prod.properties:12` |
-| nginx reverse proxy | nginx + Let's Encrypt TLS for `api.<yourdomain>` | 80 (redirect) / 443 | `src/docs/deployment.md:262-309` |
+| nginx reverse proxy | nginx + Let's Encrypt TLS for `api.<yourdomain>` | 80 (redirect) / 443 | `src/docs/deployment.md:272-319` |
 | Dev database | H2 in-memory, schema recreated each start, Flyway disabled | — | `application-dev.properties:2-8,10-11` |
-| Prod database | PostgreSQL, schema created by Flyway V1/V2 and validated by Hibernate | — | `application-prod.properties:3-7`, `src/main/resources/db/migration/` |
+| Prod database | PostgreSQL 18.6, schema created by Flyway V1/V2 and validated by Hibernate | — | `application-prod.properties:3-7`, `src/main/resources/db/migration/` |
 | Health probe | `GET /actuator/health`, public, answers `200 {"status":"UP"}` | — | `application.properties:5-6`, `config/SecurityConfig.java:40-42`, `HealthEndpointIntegrationTest.java:45-54` |
 | JWT credential store | Browser `localStorage` under key `token` | — | `diwakae.ui/src/context/AuthProvider.jsx:6` |
 

@@ -12,7 +12,7 @@ flowchart TB
     venue["Venue<br/>role VENUE"]
     monitor["Uptime monitor<br/>external service"]
     system["Diwakae Event Board<br/>React SPA + Spring Boot REST API<br/>nginx + TLS in production"]
-    db[("Relational database<br/>H2 in-memory dev / PostgreSQL prod")]
+    db[("Relational database<br/>H2 in-memory dev / PostgreSQL 18.6 prod")]
 
     user -->|"browses the public event feed over HTTPS, JSON"| system
     venue -->|"registers / logs in, posts events over HTTPS, JSON"| system

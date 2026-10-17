@@ -31,7 +31,7 @@ and a React single-page app that consumes it. There is no third-party auth, queu
 | Jackson (via Boot) | managed by Boot 4.1.1 | JSON serialization, REST Docs snippets | `auth/dto/AuthResponse.java` etc. |
 | Flyway | 12.4.0 (Boot-managed) | Prod schema migration: V1 baseline + V2 reference seed; disabled in dev | `build.gradle:35,40`, `src/main/resources/db/migration/`, `application-dev.properties:10-11` |
 | H2 | managed by Boot 4.1.1 | Dev in-memory database | `build.gradle:41-42`, `application-dev.properties:2-8` |
-| PostgreSQL driver | managed by Boot 4.1.1 | Prod database driver | `build.gradle:43`, `application-prod.properties:3-7` |
+| PostgreSQL driver | managed by Boot 4.1.1 | Prod database driver (production server: PostgreSQL 18.6) | `build.gradle:43`, `application-prod.properties:3-7` |
 | Lombok | managed by Boot 4.1.1 | Entity boilerplate | `build.gradle:44,46`, `user/User.java` |
 | Spring REST Docs | 4.0.1 | API docs generated from integration tests | `build.gradle:50` |
 | Asciidoctor | 5.0.2 | Renders the REST Docs book | `build.gradle:5,70-74` |
@@ -109,7 +109,7 @@ flowchart TB
     venue["Venue<br/>role VENUE"]
     monitor["Uptime monitor<br/>external service"]
     system["Diwakae Event Board<br/>React SPA + Spring Boot REST API<br/>nginx + TLS in production"]
-    db[("Relational database<br/>H2 in-memory dev / PostgreSQL prod")]
+    db[("Relational database<br/>H2 in-memory dev / PostgreSQL 18.6 prod")]
 
     user -->|"browses the public event feed over HTTPS, JSON"| system
     venue -->|"registers / logs in, posts events over HTTPS, JSON"| system
@@ -138,7 +138,7 @@ flowchart TB
     subgraph prod["Production - Ubuntu VPS, profile prod"]
         nginx["nginx reverse proxy<br/>:443 Let's Encrypt TLS"]
         prodapi["Spring Boot REST API<br/>diwakae.jar under systemd<br/>127.0.0.1:8080 loopback<br/>Flyway applies V1/V2 at boot"]
-        proddb[("PostgreSQL<br/>ddl-auto=validate")]
+        proddb[("PostgreSQL 18.6<br/>ddl-auto=validate")]
         monitor["External uptime monitor"]
     end
 
@@ -322,7 +322,7 @@ flowchart LR
         monitor["External uptime monitor"]
         nginx["nginx :443<br/>Let's Encrypt TLS<br/>reverse proxy"]
         prodapi["diwakae.jar<br/>systemd, non-root service user<br/>127.0.0.1:8080"]
-        proddb[("PostgreSQL<br/>local to the box")]
+        proddb[("PostgreSQL 18.6<br/>local to the box")]
         ossec["OS hardening: UFW 22/80/443 only,<br/>fail2ban, unattended-upgrades, UTC"]
 
         prodhost -->|"HTTPS /api, CORS allow-list"| nginx
@@ -390,22 +390,22 @@ Detail: [diagrams/frontend.md](diagrams/frontend.md).
   Trade-off: horizontal scalability and a clean API for the SPA, but the token cannot be revoked
   before expiry; rotating `app.jwt.secret` invalidates all tokens
   (`application.properties:12-16`).
-- **H2 in dev, PostgreSQL in prod.** Chosen because Postgres/Docker were unavailable in the dev
-  environment; H2 needs zero setup and still exercises JPA (`TECHNOLOGIES.md:28-30`). Trade-off:
-  dialect differences and different `ddl-auto` behaviour between profiles. Postgres now runs in
-  production on the same VPS as the API (`src/docs/deployment.md:188-208`).
+- **H2 in dev, PostgreSQL 18.6 in prod.** Chosen because Postgres/Docker were unavailable in the
+  dev environment; H2 needs zero setup and still exercises JPA (`TECHNOLOGIES.md:28-30`).
+  Trade-off: dialect differences and different `ddl-auto` behaviour between profiles. PostgreSQL
+  18.6 now runs in production on the same VPS as the API (`src/docs/deployment.md:189-218`).
 - **Flyway migrations in prod, Hibernate-generated schema in dev.** Flyway applies
   `V1__baseline.sql` + `V2__seed_reference_data.sql` on boot and Hibernate then only validates;
   dev disables Flyway and keeps `create-drop` + `import.sql`
   (`db/migration/`, `application-dev.properties:10-11`, `application-prod.properties:6`).
-  Trade-off: a repeatable, fix-forward schema history (`src/docs/deployment.md:323-336`), but
+  Trade-off: a repeatable, fix-forward schema history (`src/docs/deployment.md:333-346`), but
   `V1__baseline.sql` must track the entities or `validate` fails the boot, and the two profiles
   evolve the schema by different mechanisms.
 - **Single VPS behind nginx, Tomcat on loopback.** nginx terminates Let's Encrypt TLS and proxies
   to `127.0.0.1:8080`; `forward-headers-strategy=framework` honours `X-Forwarded-*`
   (`application-prod.properties:11-12`). Trade-off: minimal public attack surface and a cheap
   single-box deploy, but one host is one failure domain and releases are restart-with-rollback
-  (`src/docs/deployment.md:323-336`).
+  (`src/docs/deployment.md:333-346`).
 - **REST Docs generated from tests.** The API contract is produced by integration tests, so it
   cannot silently drift (`src/docs/API.md:3-5`, `build.gradle:60-74`). Trade-off: docs only cover
   what tests document, and the Gradle build is heavier.
@@ -461,7 +461,7 @@ items. Reported, not fixed.
   stale.
 - **`src/docs/deployment.md` still reads as a plan.** Its section 9 says "Recommended defaults;
   confirm or change before executing" and Phase 0 says the repo changes are a mandatory pre-flight
-  (`src/docs/deployment.md:70-79,417-426`), while the deployment they describe is now live. It
+  (`src/docs/deployment.md:71-80,427-436`), while the deployment they describe is now live. It
   remains the canonical ops source.
 - **Duplicated technology docs.** Root `TECHNOLOGIES.md` and `src/docs/TECHNOLOGIES.md` overlap
   (both now include the live PostgreSQL/Flyway setup); the frontend has its own
@@ -472,9 +472,11 @@ items. Reported, not fixed.
 - Mermaid source validated with the local validator script:
   `node /home/guest/.config/opencode/scripts/validate-mermaid.mjs src/docs/architecture` →
   `checked 16 diagram(s), 0 failed`.
-- Last verified against backend commit `dbea4e8` (branch `master`, 2026-10-13), with the
-  comment-only follow-up commit `830d1c8`; the `src/docs/architecture/` files are untracked in the
-  working tree, so this document describes the working tree at verification time.
+- Last verified against backend commit `b41c340` (branch `master`, 2026-10-17); the
+  `src/docs/architecture/` files were committed in `3c702af`. The deployment is live and production
+  PostgreSQL 18.6 was confirmed on 2026-10-17. The PostgreSQL 18.6 note in `src/docs/deployment.md`
+  is uncommitted, so the deployment line citations in these docs were resolved against the
+  working-tree content.
 - The frontend flow diagram carries over unchanged from the previous verification (frontend commit
   `35e4cca`, branch `main`, 2026-10-05).
 

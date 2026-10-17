@@ -35,6 +35,7 @@ recommended for comfort. App and database share the box.
 | Spring Boot 4.1.1, Java 21 toolchain, Gradle wrapper 9.7.1 | `build.gradle` | Runtime needs a JRE 21; build with `./gradlew bootJar` |
 | Port 8080; `spring.profiles.default=dev` | `application.properties:3,10` | If `SPRING_PROFILES_ACTIVE=prod` is forgotten, the app boots on in-memory H2 and loses all data on restart |
 | Prod requires `SPRING_DATASOURCE_URL/USERNAME/PASSWORD` | `application-prod.properties:3-5` | No defaults; boot fails if unset |
+| Production runs PostgreSQL 18.6 | live server (`SELECT version()`; Phase 3 install) | JDBC driver and Flyway are Boot-managed, so no app-side version pin |
 | `ddl-auto=validate`; schema from Flyway | `application-prod.properties:6`, `db/migration/` | Baseline V1 + seed V2 now create the schema; Hibernate `validate` proves code/schema agreement on every boot |
 | `import.sql` is dev-only demo data | `import.sql:1-5`, `db/migration/V2__seed_reference_data.sql` | Prod reference data (4 cities, 7 genres) is seeded by Flyway V2; the demo venue/events remain dev-only |
 | JWT secret is a committed placeholder | `application.properties:16-17` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out |
@@ -186,6 +187,15 @@ java -version    # expect 21
 ```
 
 ### Phase 4 — PostgreSQL
+
+Production currently runs PostgreSQL 18.6, as installed by the Phase 3 `apt install` command. Verify
+the server version first:
+
+```bash
+sudo -u postgres psql -c "SELECT version();"
+```
+
+Create the role and database:
 
 ```bash
 sudo -u postgres psql -c "CREATE ROLE diwakae LOGIN PASSWORD '<strong-password>';"
@@ -356,7 +366,7 @@ deploy SSH key stored in GitHub Secrets. Runtime secrets stay only in
 
 - Multi-stage Dockerfile: build stage `eclipse-temurin:21-jdk` + `./gradlew bootJar` (or build in
   CI), runtime `eclipse-temurin:21-jre` running the JAR.
-- Compose services: `api` (env file, `ports: 127.0.0.1:8080:8080`), `postgres:16` (named volume
+- Compose services: `api` (env file, `ports: 127.0.0.1:8080:8080`), `postgres:18` (named volume
   `pgdata`, healthcheck), reverse proxy with TLS (Caddy automatic TLS or nginx + certbot).
 - Override `server.address=0.0.0.0` inside the container.
 - Backups via `docker exec pg_dump` cron, or keep PostgreSQL native and containerize only the API.
@@ -420,7 +430,7 @@ Recommended defaults; confirm or change before executing.
 
 | Decision | Default | Alternatives |
 |---|---|---|
-| Hosting path | VPS + systemd + native PostgreSQL (cloud.co.za LN1, Ubuntu 24.04) | VPS + Docker Compose; Fly.io `jnb`; hyperscaler SA region |
+| Hosting path | VPS + systemd + native PostgreSQL 18.6 (cloud.co.za LN1, Ubuntu 24.04) | VPS + Docker Compose; Fly.io `jnb`; hyperscaler SA region |
 | Pre-flight repo changes | Flyway V1 baseline + V2 seed + actuator + forward-headers + loopback bind | Actuator only with manual schema; one-time `ddl-auto=update` + manual seed |
 | Domain/TLS | `api.<yourdomain>` with Let's Encrypt; `CORS_ALLOWED_ORIGINS` set to the real frontend origin | Domain not yet registered; IP-only (unsuitable for real users) |
 | Database backups | Daily `pg_dump` cron + weekly offsite + tested restore | Acronis add-on; both |
