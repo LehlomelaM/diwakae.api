@@ -77,6 +77,9 @@ PostgreSQL, nginx/TLS, backups, updates and rollback - is `src/docs/deployment.m
   because `ddl-auto=validate` checks it on every boot; `V2__seed_reference_data.sql` carries the
   reference data. Fix forward with a new migration, never `flyway clean`, and `pg_dump` before a
   release that contains a migration (`src/docs/deployment.md:333-346`).
+- **Backups are planned, not installed (TODO).** The daily `pg_dump -Fc` cron and 14-day retention
+  script live in `src/docs/deployment.md:208-218`; the weekly offsite copy and the tested restore
+  are still outstanding (`src/docs/deployment.md:388`).
 - **Loopback bind plus proxy.** Tomcat listens on `127.0.0.1:8080`, nginx is the only process that
   can reach it, and nginx terminates TLS for `api.<yourdomain>` and forwards `X-Forwarded-*`
   (`application-prod.properties:11-12`, `src/docs/deployment.md:272-319`).

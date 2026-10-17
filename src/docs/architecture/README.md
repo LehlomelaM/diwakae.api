@@ -466,6 +466,11 @@ items. Reported, not fixed.
 - **Duplicated technology docs.** Root `TECHNOLOGIES.md` and `src/docs/TECHNOLOGIES.md` overlap
   (both now include the live PostgreSQL/Flyway setup); the frontend has its own
   `diwakae.ui/docs/TECHNOLOGIES.md`. The root file's frontend table omits exact versions.
+- **Database backups are not installed yet — TODO.** The daily `pg_dump -Fc` cron with 14-day
+  retention is documented in `src/docs/deployment.md` Phase 4 (`src/docs/deployment.md:208-218`),
+  but the go-live checklist item is still unchecked (`src/docs/deployment.md:388`). Neither the
+  cron, the weekly offsite copy, nor a tested restore exists on the live server, so there is
+  currently no recovery point beyond the database itself.
 
 ## Verification
 
