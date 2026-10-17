@@ -152,8 +152,10 @@ Public. Returns all genres sorted by `name` ascending. Use a genre `id` in the `
 create-event request or as the `genreId` feed filter.
 
 The `dev` profile seeds a starter set of genres (`Amapiano`, `Afro beats`, `Kwaito`, `House`,
-`hip-hop`, `jazz`, `Other`) from `src/main/resources/import.sql`; production (`ddl-auto=validate`)
-does not run that seed.
+`hip-hop`, `jazz`, `Other`) from `src/main/resources/import.sql`. Production gets the reference data
+(4 cities and these 7 genres) from the Flyway migration
+`+src/main/resources/db/migration/V2__seed_reference_data.sql+`, with the schema created by
+`+V1__baseline.sql+` and validated on boot by `ddl-auto=validate`.
 
 include::{snippets}/genres-list/http-request.adoc[]
 
