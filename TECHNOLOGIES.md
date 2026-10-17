@@ -9,8 +9,10 @@ Stack chosen for MVP1 (Event Board). Backend in this directory (`diwakae`), fron
 | Java (Temurin/JDK) | 21 LTS | Already installed on this machine at `/home/guest/Downloads/java/jdk-21.0.12.1+1`; `JAVA_HOME` set, `java`/`javac` on PATH. Used because it is the installed version and matches the Gradle toolchain (21). |
 | Spring Boot | 4.1.1 | Web, Data JPA, Security, Validation starters. |
 | Gradle | 9.7.1 | Run via the wrapper (`./gradlew`), no system Gradle needed. |
-| PostgreSQL driver | runtime | On classpath for later; see migration below. |
-| H2 | runtime | Dev database. |
+| PostgreSQL driver | runtime | `runtimeOnly` driver used by the live production profile. |
+| H2 | runtime | Dev in-memory database. |
+| Flyway | 12.4.0 (Boot-managed) | Prod schema migrations: `db/migration/V1__baseline.sql` baseline + `V2__seed_reference_data.sql` reference data; disabled in dev. |
+| Actuator | managed by Boot 4.1.1 | Public `GET /actuator/health` liveness probe for nginx and uptime monitoring. |
 | jjwt | 0.12.x | JWT token generation/validation (api/impl/jackson). |
 | Lombok | — | Boilerplate reduction for entities. |
 
@@ -25,26 +27,34 @@ Stack chosen for MVP1 (Event Board). Backend in this directory (`diwakae`), fron
 
 ## Decision: H2 for development
 
-PostgreSQL is the production target (per the spec), but it is not installed on this machine and there is no Docker, so a local Postgres server is non-trivial to set up on this environment. H2 provides an in-memory DB that requires zero setup and still exercises JPA/Hibernate exactly like Postgres would.
+PostgreSQL is the production database (live; see below), but it is not installed on this development machine and there is no Docker, so a local Postgres server is non-trivial to set up on this environment. H2 provides an in-memory DB that requires zero setup and still exercises JPA/Hibernate exactly like Postgres would.
 
-To switch to PostgreSQL later:
+See [`src/docs/H2.md`](src/docs/H2.md) for connecting to the H2 console and troubleshooting.
 
-1. Provide a running Postgres instance and a database (e.g. `diwakae`).
-2. Replace the `spring.datasource.*` block in `src/main/resources/application.properties` with:
+## Production database (live)
 
-   ```properties
-   spring.datasource.url=jdbc:postgresql://localhost:5432/diwakae
-   spring.datasource.driver-class-name=org.postgresql.Driver
-   spring.datasource.username=postgres
-   spring.datasource.password=yourpassword
-   spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.PostgreSQLDialect
-   ```
+Production runs PostgreSQL on the same VPS as the API. The schema is created and evolved by
+Flyway migrations; Hibernate only validates it on boot.
 
-3. The `org.postgresql:postgresql` driver is already a `runtimeOnly` dependency, so no `build.gradle` change is required.
+- `src/main/resources/application-prod.properties` reads the coordinates from environment
+  variables (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`,
+  `SPRING_DATASOURCE_PASSWORD`) and sets `spring.jpa.hibernate.ddl-auto=validate`.
+- Flyway (`flyway-core` plus the `flyway-database-postgresql` runtime module, versions managed by
+  Spring Boot) applies `src/main/resources/db/migration/V1__baseline.sql` (schema) and
+  `V2__seed_reference_data.sql` (4 cities, 7 genres) automatically before JPA starts.
+- The dev profile is unchanged: `application-dev.properties` disables Flyway
+  (`spring.flyway.enabled=false`) and keeps Hibernate `create-drop` plus `import.sql`.
+- The API ships as `build/libs/diwakae.jar` and runs under systemd behind nginx; the full runbook
+  (env vars, TLS, backups, updates) is [`src/docs/deployment.md`](src/docs/deployment.md).
 
 ## API
 
-Full endpoint documentation (methods, request/response examples, auth, pagination) lives in [`docs/API.md`](docs/API.md).
+Full endpoint documentation (methods, request/response examples, auth, pagination) is generated
+from the integration tests with Spring REST Docs. Write the narrative in
+`src/docs/asciidoc/index.adoc`, run `./gradlew test asciidoctor`, and open
+`build/docs/asciidoc/index.html`. [`src/docs/API.md`](src/docs/API.md) is a short index pointing at it.
+Because the examples come from the tests, the docs build fails if the API and the documentation
+disagree.
 
 ## What is Vite?
 
