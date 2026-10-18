@@ -9,7 +9,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 public record EventRequest(
-        @NotBlank String title,
+        @NotBlank @Size(max = 255) String title,
         String description,
         @NotNull OffsetDateTime eventDate,
         @NotNull Long cityId,

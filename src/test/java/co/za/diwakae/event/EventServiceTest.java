@@ -33,6 +33,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
@@ -94,6 +95,11 @@ class EventServiceTest {
         return Genre.builder().id(id).name(name).build();
     }
 
+    /** Create-event tests request a future date because the service rejects past dates. */
+    private static OffsetDateTime futureDate() {
+        return OffsetDateTime.now().plusDays(30);
+    }
+
     @Test
     void createEvent_resolvesCityNormalizesDateAndMapsResponse() {
         given(userRepository.findById(VENUE_ID)).willReturn(Optional.of(venue()));
@@ -105,15 +111,17 @@ class EventServiceTest {
             return event;
         });
 
+        OffsetDateTime requestedDate = futureDate();
+
         EventResponse response = eventService.createEvent(
                 new EventRequest("Live Jazz Night", "An evening of live jazz.",
-                        OffsetDateTime.parse("2026-10-01T17:00:00Z"), 7L, List.of(1L)),
+                        requestedDate, 7L, List.of(1L)),
                 VENUE_ID);
 
         assertThat(response.id()).isEqualTo(42L);
         assertThat(response.title()).isEqualTo("Live Jazz Night");
         assertThat(response.description()).isEqualTo("An evening of live jazz.");
-        assertThat(response.eventDate()).isEqualTo(OffsetDateTime.parse("2026-10-01T19:00:00+02:00"));
+        assertThat(response.eventDate()).isEqualTo(requestedDate.withOffsetSameInstant(ZoneOffset.ofHours(2)));
         assertThat(response.cityId()).isEqualTo(7L);
         assertThat(response.cityName()).isEqualTo("Cape Town");
         assertThat(response.venueId()).isEqualTo(1L);
@@ -134,7 +142,7 @@ class EventServiceTest {
         given(cityRepository.findById(7L)).willReturn(Optional.of(city()));
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, null),
+                new EventRequest("Live Jazz Night", null, futureDate(), 7L, null),
                 VENUE_ID))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("must have at least one genre")
@@ -150,7 +158,7 @@ class EventServiceTest {
         given(cityRepository.findById(7L)).willReturn(Optional.of(city()));
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, List.of()),
+                new EventRequest("Live Jazz Night", null, futureDate(), 7L, List.of()),
                 VENUE_ID))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("must have at least one genre")
@@ -175,7 +183,7 @@ class EventServiceTest {
 
         EventResponse response = eventService.createEvent(
                 new EventRequest("Live Jazz Night", null,
-                        OffsetDateTime.parse("2026-10-01T19:00:00+02:00"), 7L, List.of(1L, 2L)),
+                        futureDate(), 7L, List.of(1L, 2L)),
                 VENUE_ID);
 
         assertThat(response.genres()).extracting(EventGenreResponse::genreId).containsExactly(1L, 2L);
@@ -200,7 +208,7 @@ class EventServiceTest {
         given(cityRepository.findById(7L)).willReturn(Optional.of(city()));
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, List.of(1L, 1L)),
+                new EventRequest("Live Jazz Night", null, futureDate(), 7L, List.of(1L, 1L)),
                 VENUE_ID))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("Duplicate genre ids")
@@ -217,7 +225,7 @@ class EventServiceTest {
         given(genreRepository.findAllById(List.of(1L, 99L))).willReturn(List.of(genre(1L, "Amapiano")));
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, List.of(1L, 99L)),
+                new EventRequest("Live Jazz Night", null, futureDate(), 7L, List.of(1L, 99L)),
                 VENUE_ID))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("Unknown genre id: 99")
@@ -233,7 +241,7 @@ class EventServiceTest {
         given(cityRepository.findById(7L)).willReturn(Optional.of(city()));
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, List.of(1L, 2L, 3L, 4L)),
+                new EventRequest("Live Jazz Night", null, futureDate(), 7L, List.of(1L, 2L, 3L, 4L)),
                 VENUE_ID))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("at most 3 genres")
@@ -248,7 +256,7 @@ class EventServiceTest {
         given(userRepository.findById(MISSING_VENUE_ID)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, null), MISSING_VENUE_ID))
+                new EventRequest("Live Jazz Night", null, futureDate(), 7L, null), MISSING_VENUE_ID))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
                         .isEqualTo(HttpStatus.UNAUTHORIZED));
@@ -263,12 +271,75 @@ class EventServiceTest {
         given(cityRepository.findById(7L)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, OffsetDateTime.now(), 7L, null), VENUE_ID))
+                new EventRequest("Live Jazz Night", null, futureDate(), 7L, null), VENUE_ID))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
                         .isEqualTo(HttpStatus.BAD_REQUEST));
 
         verify(eventRepository, never()).save(any(Event.class));
+    }
+
+    @Test
+    void createEvent_throws400WhenEventDateIsInThePast() {
+        given(userRepository.findById(VENUE_ID)).willReturn(Optional.of(venue()));
+
+        OffsetDateTime pastDate = OffsetDateTime.now().minusDays(1);
+
+        assertThatThrownBy(() -> eventService.createEvent(
+                new EventRequest("Live Jazz Night", null, pastDate, 7L, List.of(1L)),
+                VENUE_ID))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("eventDate must be in the future")
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        verify(cityRepository, never()).findById(any());
+        verify(genreRepository, never()).findAllById(any());
+        verify(eventRepository, never()).save(any(Event.class));
+    }
+
+    @Test
+    void createEvent_throws400WhenEventDateIsJustBeforeNow() {
+        given(userRepository.findById(VENUE_ID)).willReturn(Optional.of(venue()));
+
+        OffsetDateTime justPast = OffsetDateTime.now().minusNanos(1);
+
+        assertThatThrownBy(() -> eventService.createEvent(
+                new EventRequest("Live Jazz Night", null, justPast, 7L, List.of(1L)),
+                VENUE_ID))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("eventDate must be in the future")
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        verify(eventRepository, never()).save(any(Event.class));
+    }
+
+    @Test
+    void createEvent_acceptsFutureEventDateWithNonSastClientOffset() {
+        given(userRepository.findById(VENUE_ID)).willReturn(Optional.of(venue()));
+        given(cityRepository.findById(7L)).willReturn(Optional.of(city()));
+        given(genreRepository.findAllById(List.of(1L))).willReturn(List.of(genre(1L, "Amapiano")));
+        given(eventRepository.save(any(Event.class))).willAnswer(invocation -> {
+            Event event = invocation.getArgument(0);
+            event.setId(42L);
+            return event;
+        });
+
+        // Future instant expressed in a negative offset, so the raw local time appears to be in the
+        // past; the service must compare instants and ignore the client's offset.
+        OffsetDateTime clientDate = OffsetDateTime.now(ZoneOffset.ofHours(-8)).plusMinutes(10);
+
+        EventResponse response = eventService.createEvent(
+                new EventRequest("Live Jazz Night", null, clientDate, 7L, List.of(1L)), VENUE_ID);
+
+        assertThat(response.eventDate()).isEqualTo(clientDate.withOffsetSameInstant(ZoneOffset.ofHours(2)));
+        assertThat(response.eventDate().getOffset()).isEqualTo(ZoneOffset.ofHours(2));
+
+        ArgumentCaptor<Event> captor = ArgumentCaptor.forClass(Event.class);
+        verify(eventRepository).save(captor.capture());
+        assertThat(captor.getValue().getEventDate())
+                .isEqualTo(clientDate.withOffsetSameInstant(ZoneOffset.ofHours(2)));
     }
 
     @Test

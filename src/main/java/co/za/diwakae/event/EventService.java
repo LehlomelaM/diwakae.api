@@ -64,6 +64,9 @@ public class EventService {
     public EventResponse createEvent(EventRequest request, Long venueId) {
         User venue = userRepository.findById(venueId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated venue not found"));
+        if (request.eventDate().isBefore(OffsetDateTime.now())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "eventDate must be in the future");
+        }
         City city = cityById(request.cityId());
         List<Genre> genres = resolveGenres(request.genreIds());
 

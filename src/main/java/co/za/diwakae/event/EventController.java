@@ -7,6 +7,7 @@ import co.za.diwakae.event.dto.EventResponse;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -21,6 +22,7 @@ public class EventController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('VENUE')")
     public ResponseEntity<EventResponse> createEvent(
             @Valid @RequestBody EventRequest request,
             @AuthenticationPrincipal AuthenticatedUser venue) {

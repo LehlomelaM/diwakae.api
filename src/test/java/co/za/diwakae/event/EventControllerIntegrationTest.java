@@ -210,6 +210,21 @@ class EventControllerIntegrationTest {
     }
 
     @Test
+    void createEvent_returns400ForTitleLongerThan255Characters() throws Exception {
+        String longTitle = "x".repeat(256);
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"" + longTitle + "\",\"cityId\":" + city.getId()
+                                + ",\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":["
+                                + amapiano.getId() + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("title")))
+                .andExpect(jsonPath("$.message").value(containsString("255")))
+                .andDo(document("events-create-title-too-long", responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
     void createEvent_returns400ForMissingCityId() throws Exception {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
@@ -227,6 +242,19 @@ class EventControllerIntegrationTest {
                         .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + "}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("eventDate")));
+    }
+
+    @Test
+    void createEvent_returns400ForPastEventDate() throws Exception {
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"eventDate\":\"" + iso(at(-1)) + "\",\"genreIds\":["
+                                + amapiano.getId() + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("eventDate must be in the future"))
+                .andDo(document("events-create-past-date", responseFields(ERROR_RESPONSE)));
     }
 
     @Test
@@ -336,9 +364,9 @@ class EventControllerIntegrationTest {
                 .andExpect(jsonPath("$.mainGenre.position").value(1))
                 .andDo(document("events-create-success",
                         requestFields(
-                                fieldWithPath("title").description("Event title"),
+                                fieldWithPath("title").description("Event title, at most 255 characters"),
                                 fieldWithPath("description").description("Optional event description").optional(),
-                                fieldWithPath("eventDate").description("ISO 8601 offset date-time; normalized to SAST `+02:00`"),
+                                fieldWithPath("eventDate").description("ISO 8601 offset date-time; must be in the future, normalized to SAST `+02:00`"),
                                 fieldWithPath("cityId").description("Identifier of the city where the event takes place"),
                                 fieldWithPath("genreIds").description("Required ordered genre ids (1 to 3); position 1 is the main genre")),
                         responseFields(
