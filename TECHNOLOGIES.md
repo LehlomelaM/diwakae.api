@@ -11,7 +11,7 @@ Stack chosen for MVP1 (Event Board). Backend in this directory (`diwakae`), fron
 | Gradle | 9.7.1 | Run via the wrapper (`./gradlew`), no system Gradle needed. |
 | PostgreSQL driver | runtime | `runtimeOnly` driver used by the live production profile (server: PostgreSQL 18.6). |
 | H2 | runtime | Dev in-memory database. |
-| Flyway | 12.4.0 (Boot-managed) | Prod schema migrations: `db/migration/V1__baseline.sql` baseline + `V2__seed_reference_data.sql` reference data; disabled in dev. |
+| Flyway | 12.4.0 via `spring-boot-starter-flyway` (Boot-managed) | Prod schema migrations: `db/migration/V1__baseline.sql` baseline, `V2__seed_reference_data.sql` reference data, `V3__normalize_user_emails.sql` email normalization; disabled in dev. |
 | Actuator | managed by Boot 4.1.1 | Public `GET /actuator/health` liveness probe for nginx and uptime monitoring. |
 | jjwt | 0.12.x | JWT token generation/validation (api/impl/jackson). |
 | Lombok | — | Boilerplate reduction for entities. |
@@ -39,13 +39,19 @@ Flyway migrations; Hibernate only validates it on boot.
 - `src/main/resources/application-prod.properties` reads the coordinates from environment
   variables (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`,
   `SPRING_DATASOURCE_PASSWORD`) and sets `spring.jpa.hibernate.ddl-auto=validate`.
-- Flyway (`flyway-core` plus the `flyway-database-postgresql` runtime module, versions managed by
-  Spring Boot) applies `src/main/resources/db/migration/V1__baseline.sql` (schema) and
-  `V2__seed_reference_data.sql` (4 cities, 7 genres) automatically before JPA starts.
+- Flyway (`spring-boot-starter-flyway`, which pulls in the Boot 4 `spring-boot-flyway`
+  auto-configuration, plus the `flyway-database-postgresql` runtime module; versions managed by
+  Spring Boot) applies `src/main/resources/db/migration/V1__baseline.sql` (schema),
+  `V2__seed_reference_data.sql` (4 cities, 7 genres) and `V3__normalize_user_emails.sql`
+  automatically before JPA starts.
 - The dev profile is unchanged: `application-dev.properties` disables Flyway
   (`spring.flyway.enabled=false`) and keeps Hibernate `create-drop` plus `import.sql`.
 - The API ships as `build/libs/diwakae.jar` and runs under systemd behind nginx; the full runbook
   (env vars, TLS, backups, updates) is [`src/docs/deployment.md`](src/docs/deployment.md).
+- `ProductionProfileIntegrationTest` boots the `prod` profile against a `postgres:18`
+  Testcontainers container (Flyway history, seeded reference data, actuator health, H2 console off,
+  role-protected event creation, CORS); it skips without Docker and runs in CI
+  (`.github/workflows/ci.yml`).
 
 ## API
 

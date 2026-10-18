@@ -36,12 +36,12 @@ recommended for comfort. App and database share the box.
 | Port 8080; `spring.profiles.default=dev` | `application.properties:3,10` | If `SPRING_PROFILES_ACTIVE=prod` is forgotten, the app boots on in-memory H2 and loses all data on restart |
 | Prod requires `SPRING_DATASOURCE_URL/USERNAME/PASSWORD` | `application-prod.properties:3-5` | No defaults; boot fails if unset |
 | Production runs PostgreSQL 18.6 | live server (`SELECT version()`; Phase 3 install) | JDBC driver and Flyway are Boot-managed, so no app-side version pin |
-| `ddl-auto=validate`; schema from Flyway | `application-prod.properties:6`, `db/migration/` | Baseline V1 + seed V2 now create the schema; Hibernate `validate` proves code/schema agreement on every boot |
+| `ddl-auto=validate`; schema from Flyway | `application-prod.properties:6`, `db/migration/` | Baseline V1, seed V2 and email normalization V3 create/evolve the schema; Hibernate `validate` proves code/schema agreement on every boot |
 | `import.sql` is dev-only demo data | `import.sql:1-5`, `db/migration/V2__seed_reference_data.sql` | Prod reference data (4 cities, 7 genres) is seeded by Flyway V2; the demo venue/events remain dev-only |
 | JWT secret is a committed placeholder | `application.properties:19-20` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out |
 | CORS defaults to `http://localhost:5173` | `application.properties:27` | Must set `CORS_ALLOWED_ORIGINS` to the real frontend origin |
 | Actuator health endpoint | `build.gradle`, `application.properties` | `GET /actuator/health` is exposed for uptime monitoring and load-balancer probes |
-| No Dockerfile, no CI/CD | repository tree | Artifact is shipped manually unless CI is added |
+| CI: GitHub Actions build + docs; no Dockerfile | `.github/workflows/ci.yml` | Pushes/PRs to `master` run `./gradlew clean check asciidoctor`, including `verifyBootJar` and the Testcontainers prod-parity test; the artifact is still shipped manually (Phase 8) |
 | Stateless JWT auth, CSRF disabled | `config/SecurityConfig.java:29-31` | Horizontal scaling is easy later; `anyRequest().authenticated()` means any new public endpoint (e.g. `/actuator/health`) must be explicitly permitted |
 
 **The schema and seed blockers are closed by the Phase 0 changes already applied in this
@@ -72,10 +72,13 @@ production boot.**
 
 1. **Add Flyway** to `build.gradle`:
    ```groovy
-   implementation 'org.flywaydb:flyway-core'
+   implementation 'org.springframework.boot:spring-boot-starter-flyway'
    runtimeOnly 'org.flywaydb:flyway-database-postgresql'
    ```
-   Versions are managed by Spring Boot. In `application-dev.properties` add
+   Versions are managed by Spring Boot. Boot 4 moved Flyway auto-configuration into the
+   `spring-boot-flyway` module, which this starter pulls in; a raw `org.flywaydb:flyway-core`
+   dependency leaves `FlywayAutoConfiguration` off the classpath and prod fails on an empty schema
+   with "missing table [cities]". In `application-dev.properties` add
    `spring.flyway.enabled=false` so the dev H2/`import.sql` flow is unchanged; prod runs migrations
    automatically before JPA starts.
 
@@ -148,7 +151,10 @@ production boot.**
    inside the container instead.
 
 6. **Build**: `./gradlew clean build` (tests + JAR); the artifact name is pinned to
-   `build/libs/diwakae.jar` via `bootJar { archiveFileName = 'diwakae.jar' }`.
+   `build/libs/diwakae.jar` via `bootJar { archiveFileName = 'diwakae.jar' }`. The `verifyBootJar`
+   task (wired into `check`) opens the JAR with `zipTree` and fails unless it contains
+   `BOOT-INF/lib/spring-boot-flyway-*.jar` plus `BOOT-INF/classes/db/migration/V1..V3`; run it
+   directly with `./gradlew bootJar verifyBootJar`.
 
    Shortcut alternative to Flyway (not recommended): boot once with `ddl-auto=update`, insert
    cities/genres by hand with `psql`, switch back to `validate`. Works once; no migration history.
@@ -354,13 +360,18 @@ ssh deploy@<ip> 'sudo cp /opt/diwakae/diwakae.jar /opt/diwakae/diwakae.jar.prev 
 - Dependency patches: Spring Boot 4.1.x, jjwt 0.12.x (Dependabot on the repository).
 - JWT secret rotation policy (rotation invalidates all outstanding tokens).
 
-### Phase 10 — CI/CD (optional, modern)
+### Phase 10 — CI/CD
 
-GitHub Actions on push to `master`: `actions/setup-java` (Temurin 21) -> `./gradlew bootJar` ->
-upload artifact -> deploy job via `appleboy/scp-action` + `appleboy/ssh-action` using a dedicated
-deploy SSH key stored in GitHub Secrets. Runtime secrets stay only in
-`/etc/diwakae/diwakae.env` on the server. Docker path: build image in CI, push to GHCR,
-`docker compose pull && docker compose up -d` on the VPS.
+`.github/workflows/ci.yml` runs on every push and pull request targeting `master`:
+`actions/checkout` -> `actions/setup-java` (Temurin 21) -> `gradle/actions/setup-gradle` ->
+`./gradlew clean check asciidoctor` (test reports are uploaded on failure). GitHub's runner provides
+Docker, so the Testcontainers prod-parity test runs there; without Docker it skips automatically
+(see section 7).
+
+Deploy automation (later): reuse the same workflow to publish `build/libs/diwakae.jar` and deploy
+with `appleboy/scp-action` + `appleboy/ssh-action` using a dedicated deploy SSH key stored in
+GitHub Secrets. Runtime secrets stay only in `/etc/diwakae/diwakae.env` on the server. Docker path:
+build image in CI, push to GHCR, `docker compose pull && docker compose up -d` on the VPS.
 
 ### Phase 11 — Docker Compose variant (if option B chosen)
 
@@ -376,6 +387,9 @@ deploy SSH key stored in GitHub Secrets. Runtime secrets stay only in
 - [ ] `APP_JWT_SECRET` is a real random 48-byte value, never the committed placeholder; env file
       is `chmod 600`
 - [ ] `SPRING_PROFILES_ACTIVE=prod` set (otherwise H2 silently loses data on restart)
+- [ ] `flyway_schema_history` has 3 rows after first boot (V1 baseline, V2 seed, V3 email
+      normalization); confirm with
+      `psql "$SPRING_DATASOURCE_URL" -c 'select version, success from flyway_schema_history;'`
 - [ ] PostgreSQL bound to localhost, dedicated least-privilege user, strong password
 - [ ] UFW on (22/80/443 only), fail2ban active, root/password SSH disabled
 - [ ] TLS everywhere with auto-renew (`certbot renew --dry-run` passes); HTTP -> HTTPS redirect
@@ -407,9 +421,16 @@ deploy SSH key stored in GitHub Secrets. Runtime secrets stay only in
 - **Immutable, versioned artifacts**: ship a JAR (or image) per release; never edit code on the
   server.
 - **Dev/prod parity**: H2 dev vs PostgreSQL prod is the weak spot; Flyway migrations close the
-  schema gap and `validate` protects prod.
-- **Reproducible builds and CI/CD**: the Gradle wrapper pins 9.7.1; add GitHub Actions for build
-  and deploy.
+  schema gap and `validate` protects prod. The prod-parity test
+  `ProductionProfileIntegrationTest` boots the real `prod` profile against a `postgres:18`
+  Testcontainers container and checks Flyway history (V1..V3), seeded cities/genres, actuator
+  health, the H2 console being off, role-protected event creation and CORS. It skips automatically
+  when Docker is unavailable (as on a plain dev workstation) and runs on the Docker-enabled GitHub
+  Actions runner via `.github/workflows/ci.yml`; `verifyBootJar` additionally fails the build if
+  the deployed JAR lacks the Flyway auto-configuration or migrations.
+- **Reproducible builds and CI/CD**: the Gradle wrapper pins 9.7.1; GitHub Actions
+  (`.github/workflows/ci.yml`) builds, tests (`check`, including `verifyBootJar`) and renders the
+  docs on every push/PR to `master`. Deploy automation can be layered on the same workflow.
 - **Progressive delivery**: restart-with-rollback now; blue/green or canary once a second instance
   or containers exist.
 - **Managed vs self-hosted**: self-hosted VPS is the right trade at MVP scale; managed SA-region
