@@ -1,3 +1,5 @@
+import org.springframework.boot.gradle.tasks.bundling.BootJar
+
 plugins {
 	id 'java'
 	id 'org.springframework.boot' version '4.1.1'
@@ -32,7 +34,9 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-security'
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
-	implementation 'org.flywaydb:flyway-core'
+	// Boot 4 moved Flyway auto-configuration into the spring-boot-flyway module, pulled in by this
+	// starter. Raw org.flywaydb:flyway-core alone never activates FlywayAutoConfiguration.
+	implementation 'org.springframework.boot:spring-boot-starter-flyway'
 	implementation 'io.jsonwebtoken:jjwt-api:0.12.6'
 
 	runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.12.6'
@@ -48,6 +52,12 @@ dependencies {
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
 	testImplementation 'org.springframework.security:spring-security-test'
 	testImplementation 'org.springframework.restdocs:spring-restdocs-mockmvc:4.0.1'
+	// Prod-parity integration test: boots the prod profile against a real PostgreSQL container.
+	// Boot 4.1.1 manages Testcontainers 2.x, whose module artifacts are prefixed
+	// (testcontainers-postgresql / testcontainers-junit-jupiter), so no versions are needed here.
+	testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+	testImplementation 'org.testcontainers:testcontainers-postgresql'
+	testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
 	testCompileOnly 'org.projectlombok:lombok'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 	testAnnotationProcessor 'org.projectlombok:lombok'
@@ -75,4 +85,56 @@ asciidoctor {
 
 bootJar {
 	archiveFileName = 'diwakae.jar'
+}
+
+/**
+ * Deployment guard: the prod profile fails on an empty PostgreSQL schema ("missing table [cities]")
+ * unless the boot JAR actually ships Flyway auto-configuration and the versioned migrations.
+ * `check` depends on this task, so a JAR that cannot migrate production never passes CI.
+ */
+tasks.register('verifyBootJar') {
+	group = 'verification'
+	description = 'Fails if the boot JAR is missing spring-boot-flyway or the db/migration scripts.'
+
+	def bootJarTask = tasks.named('bootJar', BootJar)
+	dependsOn bootJarTask
+
+	def archiveFile = bootJarTask.flatMap { it.archiveFile }
+	inputs.file(archiveFile)
+
+	doLast {
+		def entries = [] as Set
+		zipTree(archiveFile).visit { details ->
+			if (!details.directory) {
+				entries << details.path
+			}
+		}
+
+		def requiredMigrations = [
+			'BOOT-INF/classes/db/migration/V1__baseline.sql',
+			'BOOT-INF/classes/db/migration/V2__seed_reference_data.sql',
+			'BOOT-INF/classes/db/migration/V3__normalize_user_emails.sql',
+		]
+		def missing = []
+		if (!entries.any { it ==~ /BOOT-INF\/lib\/spring-boot-flyway-.*\.jar/ }) {
+			missing << 'BOOT-INF/lib/spring-boot-flyway-*.jar'
+		}
+		requiredMigrations.each { path ->
+			if (!entries.contains(path)) {
+				missing << path
+			}
+		}
+
+		if (!missing.isEmpty()) {
+			throw new GradleException(
+					"${archiveFile.get().asFile.name} is not deployable: missing ${missing.join(', ')}. " +
+					'Flyway auto-configuration ships in spring-boot-flyway (spring-boot-starter-flyway); ' +
+					'migrations live in src/main/resources/db/migration.')
+		}
+		logger.lifecycle("verifyBootJar: ${archiveFile.get().asFile.name} contains spring-boot-flyway and V1-V3 migrations")
+	}
+}
+
+tasks.named('check') {
+	dependsOn tasks.named('verifyBootJar')
 }
