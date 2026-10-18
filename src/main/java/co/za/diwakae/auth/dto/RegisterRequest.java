@@ -9,14 +9,14 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 public record RegisterRequest(
-        @NotBlank @Email String email,
+        @NotBlank @Email @Size(max = 255) String email,
         @NotBlank
         @Size(min = 8, max = 64)
         @Pattern(regexp = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[^A-Za-z\\d]).+$",
                 message = "must be 8-64 characters and contain uppercase, lowercase, digit, and special character")
         String password,
         @NotNull Role role,
-        String name) {
+        @Size(max = 255) String name) {
 
     @AssertTrue(message = "name is required for VENUE accounts")
     public boolean isNameValidForRole() {

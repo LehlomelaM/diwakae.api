@@ -95,7 +95,7 @@ class AuthControllerIntegrationTest {
                 .andExpect(jsonPath("$.token").isNotEmpty())
                 .andDo(document("auth-login-success",
                         requestFields(
-                                fieldWithPath("email").description("Registered email address"),
+                                fieldWithPath("email").description("Registered email address; trimmed and lowercased before lookup, so login is case-insensitive"),
                                 fieldWithPath("password").description("Account password")),
                         responseFields(TOKEN_RESPONSE)))
                 .andReturn()
@@ -137,10 +137,10 @@ class AuthControllerIntegrationTest {
                 .andExpect(jsonPath("$.token").isNotEmpty())
                 .andDo(document("auth-register-success",
                         requestFields(
-                                fieldWithPath("email").description("Email address for the new account"),
+                                fieldWithPath("email").description("Email address for the new account; trimmed and lowercased before storage, at most 255 characters"),
                                 fieldWithPath("password").description("8-64 characters with uppercase, lowercase, digit, and special character"),
                                 fieldWithPath("role").description("Either `VENUE` or `USER`"),
-                                fieldWithPath("name").description("Display name; required for `VENUE` accounts, optional for `USER` accounts").optional()),
+                                fieldWithPath("name").description("Display name, at most 255 characters; required for `VENUE` accounts, optional for `USER` accounts").optional()),
                         responseFields(TOKEN_RESPONSE)))
                 .andReturn()
                 .getResponse()
@@ -200,6 +200,68 @@ class AuthControllerIntegrationTest {
                         .content("{\"email\":\"venue@example.com\",\"password\":\"Secret123!\",\"role\":\"VENUE\",\"name\":\"The Venue\"}"))
                 .andExpect(status().isConflict())
                 .andDo(document("auth-register-duplicate", responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
+    void register_normalizesEmailSoLoginIsCaseInsensitive() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"Bob@Example.com\",\"password\":\"Secret123!\",\"role\":\"USER\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isNotEmpty());
+
+        assertThat(userRepository.findByEmail("bob@example.com")).isPresent();
+        assertThat(userRepository.findByEmail("Bob@Example.com")).isEmpty();
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"bob@example.com\",\"password\":\"Secret123!\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isNotEmpty());
+    }
+
+    @Test
+    void login_normalizesEmailForSeededUser() throws Exception {
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"Venue@Example.com\",\"password\":\"secret123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isNotEmpty());
+    }
+
+    @Test
+    void register_returns409ForDuplicateEmailWithDifferentCase() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"VENUE@EXAMPLE.COM\",\"password\":\"Secret123!\",\"role\":\"VENUE\",\"name\":\"The Venue\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value("Email already registered"));
+
+        assertThat(userRepository.findByEmail("VENUE@EXAMPLE.COM")).isEmpty();
+    }
+
+    @Test
+    void register_returns400ForEmailLongerThan255Characters() throws Exception {
+        String longEmail = "a".repeat(245) + "@example.com";
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + longEmail + "\",\"password\":\"Secret123!\",\"role\":\"USER\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("email")));
+
+        assertThat(userRepository.findByEmail(longEmail)).isEmpty();
+    }
+
+    @Test
+    void register_returns400ForNameLongerThan255Characters() throws Exception {
+        String longName = "n".repeat(256);
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"longname@example.com\",\"password\":\"Secret123!\",\"role\":\"USER\",\"name\":\"" + longName + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("name")));
     }
 
     @Test

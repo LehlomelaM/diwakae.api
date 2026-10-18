@@ -3,6 +3,7 @@ package co.za.diwakae.auth;
 import co.za.diwakae.auth.dto.AuthResponse;
 import co.za.diwakae.auth.dto.LoginRequest;
 import co.za.diwakae.auth.dto.RegisterRequest;
+import co.za.diwakae.common.ErrorMessages;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.server.ResponseStatusException;
@@ -142,10 +144,63 @@ class AuthServiceTest {
         given(userRepository.existsByEmail(EMAIL)).willReturn(true);
 
         assertThatThrownBy(() -> authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME)))
-                .isInstanceOf(ResponseStatusException.class);
+                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
+                    assertThat(ex.getStatusCode().value()).isEqualTo(409);
+                    assertThat(ex.getReason()).isEqualTo(ErrorMessages.EMAIL_ALREADY_REGISTERED);
+                });
 
         verify(passwordEncoder, never()).encode(anyString());
         verify(userRepository, never()).save(any(User.class));
         verify(jwtService, never()).generateToken(any(User.class));
+    }
+
+    @Test
+    void register_throws409WhenSaveViolatesUniqueConstraint() {
+        given(userRepository.existsByEmail(EMAIL)).willReturn(false);
+        given(passwordEncoder.encode(PASSWORD)).willReturn(HASH);
+        given(userRepository.save(any(User.class)))
+                .willThrow(new DataIntegrityViolationException("duplicate key value violates unique constraint"));
+
+        assertThatThrownBy(() -> authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME)))
+                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
+                    assertThat(ex.getStatusCode().value()).isEqualTo(409);
+                    assertThat(ex.getReason()).isEqualTo(ErrorMessages.EMAIL_ALREADY_REGISTERED);
+                });
+
+        verify(jwtService, never()).generateToken(any(User.class));
+    }
+
+    @Test
+    void register_normalizesEmailBeforeCheckingAndSaving() {
+        given(userRepository.existsByEmail("bob@example.com")).willReturn(false);
+        given(passwordEncoder.encode(PASSWORD)).willReturn(HASH);
+        given(userRepository.save(any(User.class))).willAnswer(invocation -> invocation.getArgument(0));
+        given(jwtService.generateToken(any(User.class))).willReturn("jwt-token");
+
+        authService.register(new RegisterRequest("  Bob@Example.COM ", PASSWORD, Role.USER, null));
+
+        verify(userRepository).existsByEmail("bob@example.com");
+
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
+        verify(userRepository).save(captor.capture());
+        assertThat(captor.getValue().getEmail()).isEqualTo("bob@example.com");
+    }
+
+    @Test
+    void login_normalizesEmailBeforeLookup() {
+        User bob = User.builder()
+                .id(2L)
+                .email("bob@example.com")
+                .passwordHash(HASH)
+                .role(Role.USER)
+                .build();
+        given(userRepository.findByEmail("bob@example.com")).willReturn(Optional.of(bob));
+        given(passwordEncoder.matches(PASSWORD, HASH)).willReturn(true);
+        given(jwtService.generateToken(bob)).willReturn("jwt-token");
+
+        AuthResponse response = authService.login(new LoginRequest("Bob@Example.COM", PASSWORD));
+
+        assertThat(response.token()).isEqualTo("jwt-token");
+        verify(userRepository).findByEmail("bob@example.com");
     }
 }
