@@ -8,9 +8,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.WebApplicationContext;
 
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
@@ -107,6 +112,28 @@ class SecurityConfigTest {
     }
 
     @Test
+    void preAuthorizedProbe_returns401WithoutToken() throws Exception {
+        mockMvc.perform(get(MethodSecurityProbeController.PATH))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void preAuthorizedProbe_returns403ForWrongRole() throws Exception {
+        // The URL rules let any authenticated user through (anyRequest().authenticated()).
+        // The 403 can therefore only come from the @PreAuthorize on the probe method.
+        mockMvc.perform(get(MethodSecurityProbeController.PATH)
+                        .header("Authorization", "Bearer " + token(Role.VENUE, "venue@example.com")))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void preAuthorizedProbe_isReachableWithRequiredRole() throws Exception {
+        mockMvc.perform(get(MethodSecurityProbeController.PATH)
+                        .header("Authorization", "Bearer " + token(Role.USER, "user@example.com")))
+                .andExpect(status().isOk());
+    }
+
+    @Test
     void corsPreflight_fromAllowedOrigin_returnsAllowOriginHeader() throws Exception {
         mockMvc.perform(options("/api/events")
                         .header("Origin", "http://localhost:5173")
@@ -131,5 +158,37 @@ class SecurityConfigTest {
                 .andExpect(status().isOk())
                 // The dev pattern echoes the concrete origin, never a "*" wildcard.
                 .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:54321"));
+    }
+
+    /**
+     * Registers a test-only probe controller so method security can be asserted independently of
+     * the endpoint annotations owned by other features. Nested {@code @TestConfiguration} is not
+     * component-scanned, so it is only present in this test class's application context.
+     */
+    @TestConfiguration
+    static class MethodSecurityProbeConfiguration {
+
+        @Bean
+        MethodSecurityProbeController methodSecurityProbeController() {
+            return new MethodSecurityProbeController();
+        }
+    }
+
+    /**
+     * URL access rules place this probe behind {@code anyRequest().authenticated()}, so a valid
+     * token of either role reaches the handler. The extra {@code ROLE_USER} requirement exists
+     * only in the {@code @PreAuthorize} expression, which makes a wrong-role 403 proof that
+     * {@code @EnableMethodSecurity} is active.
+     */
+    @RestController
+    static class MethodSecurityProbeController {
+
+        static final String PATH = "/api/test/method-security-probe";
+
+        @GetMapping(PATH)
+        @PreAuthorize("hasRole('USER')")
+        String probe() {
+            return "ok";
+        }
     }
 }
