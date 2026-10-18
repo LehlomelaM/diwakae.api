@@ -38,8 +38,8 @@ recommended for comfort. App and database share the box.
 | Production runs PostgreSQL 18.6 | live server (`SELECT version()`; Phase 3 install) | JDBC driver and Flyway are Boot-managed, so no app-side version pin |
 | `ddl-auto=validate`; schema from Flyway | `application-prod.properties:6`, `db/migration/` | Baseline V1 + seed V2 now create the schema; Hibernate `validate` proves code/schema agreement on every boot |
 | `import.sql` is dev-only demo data | `import.sql:1-5`, `db/migration/V2__seed_reference_data.sql` | Prod reference data (4 cities, 7 genres) is seeded by Flyway V2; the demo venue/events remain dev-only |
-| JWT secret is a committed placeholder | `application.properties:16-17` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out |
-| CORS defaults to `http://localhost:5173` | `application.properties:24` | Must set `CORS_ALLOWED_ORIGINS` to the real frontend origin |
+| JWT secret is a committed placeholder | `application.properties:19-20` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out |
+| CORS defaults to `http://localhost:5173` | `application.properties:27` | Must set `CORS_ALLOWED_ORIGINS` to the real frontend origin |
 | Actuator health endpoint | `build.gradle`, `application.properties` | `GET /actuator/health` is exposed for uptime monitoring and load-balancer probes |
 | No Dockerfile, no CI/CD | repository tree | Artifact is shipped manually unless CI is added |
 | Stateless JWT auth, CSRF disabled | `config/SecurityConfig.java:29-31` | Horizontal scaling is easy later; `anyRequest().authenticated()` means any new public endpoint (e.g. `/actuator/health`) must be explicitly permitted |
@@ -265,7 +265,7 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload && sudo systemctl enable --now diwakae
-journalctl -u diwakae -f    # expect Flyway "Successfully applied 2 migrations", then startup
+journalctl -u diwakae -f    # expect Flyway "Successfully applied 3 migrations", then startup
 curl -s http://127.0.0.1:8080/actuator/health   # {"status":"UP"}
 ```
 
@@ -320,7 +320,7 @@ sudo certbot renew --dry-run
 
 ### Phase 7 — First-boot verification
 
-1. Flyway applied V1+V2 and Hibernate `validate` passed (`journalctl -u diwakae`).
+1. Flyway applied V1+V2+V3 and Hibernate `validate` passed (`journalctl -u diwakae`).
 2. `curl https://api.<domain>/actuator/health` returns `UP`.
 3. `curl https://api.<domain>/api/cities` returns 4 cities; `/api/genres` returns 7 genres.
 4. Register a VENUE (`POST /api/auth/register`), log in, create an event with
