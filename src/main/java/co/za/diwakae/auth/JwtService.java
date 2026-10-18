@@ -5,6 +5,8 @@ import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Service;
 
 import co.za.diwakae.user.Role;
@@ -19,14 +21,35 @@ import java.util.Optional;
 @Service
 public class JwtService {
 
+    private static final String PLACEHOLDER_SECRET_PREFIX = "change-me";
+    private static final String PROD_PROFILE = "prod";
+
     private final SecretKey secretKey;
     private final long expirationMs;
 
     public JwtService(
             @Value("${app.jwt.secret}") String secret,
-            @Value("${app.jwt.expiration-ms}") long expirationMs) {
+            @Value("${app.jwt.expiration-ms}") long expirationMs,
+            Environment environment) {
+        validateSecret(secret, environment.acceptsProfiles(Profiles.of(PROD_PROFILE)));
         this.secretKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.expirationMs = expirationMs;
+    }
+
+    /**
+     * Fails fast on a blank or placeholder signing secret so production can never start
+     * with the committed development default. Non-production profiles keep the placeholder
+     * working for local development.
+     */
+    static void validateSecret(String secret, boolean prod) {
+        if (!prod) {
+            return;
+        }
+        if (secret == null || secret.isBlank() || secret.startsWith(PLACEHOLDER_SECRET_PREFIX)) {
+            throw new IllegalStateException(
+                    "app.jwt.secret must be set to a non-placeholder value in the prod profile; "
+                            + "generate one with `openssl rand -base64 48` and inject it via environment variable");
+        }
     }
 
     public String generateToken(User user) {

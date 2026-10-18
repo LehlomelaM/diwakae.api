@@ -3,6 +3,7 @@ package co.za.diwakae.auth;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.env.MockEnvironment;
 
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
@@ -13,13 +14,16 @@ import java.time.Instant;
 import java.util.Date;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JwtServiceTest {
 
     private static final String SECRET = "test-secret-key-at-least-32-bytes-long-1234567890";
+    private static final String PLACEHOLDER_SECRET = "change-me-32-bytes-minimum-secret-key-here";
     private static final long EXPIRATION_MS = 86_400_000L;
 
-    private final JwtService jwtService = new JwtService(SECRET, EXPIRATION_MS);
+    private final MockEnvironment environment = new MockEnvironment();
+    private final JwtService jwtService = new JwtService(SECRET, EXPIRATION_MS, environment);
 
     private User user() {
         return User.builder()
@@ -57,7 +61,7 @@ class JwtServiceTest {
 
     @Test
     void parse_returnsEmptyForExpiredToken() {
-        JwtService expired = new JwtService(SECRET, -1000L);
+        JwtService expired = new JwtService(SECRET, -1000L, environment);
         String token = expired.generateToken(user());
 
         assertThat(expired.parse(token)).isEmpty();
@@ -137,7 +141,7 @@ class JwtServiceTest {
 
     @Test
     void validateToken_returnsFalseForExpiredToken() {
-        JwtService expired = new JwtService(SECRET, -1000L);
+        JwtService expired = new JwtService(SECRET, -1000L, environment);
         String token = expired.generateToken(user());
 
         assertThat(expired.validateToken(token)).isFalse();
@@ -146,5 +150,65 @@ class JwtServiceTest {
     @Test
     void validateToken_returnsFalseForGarbageToken() {
         assertThat(jwtService.validateToken("not-a-jwt")).isFalse();
+    }
+
+    @Test
+    void validateSecret_throwsInProdForPlaceholderSecret() {
+        assertThatThrownBy(() -> JwtService.validateSecret(PLACEHOLDER_SECRET, true))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("app.jwt.secret");
+    }
+
+    @Test
+    void validateSecret_throwsInProdForBlankSecret() {
+        assertThatThrownBy(() -> JwtService.validateSecret("   ", true))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void validateSecret_throwsInProdForNullSecret() {
+        assertThatThrownBy(() -> JwtService.validateSecret(null, true))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void validateSecret_allowsPlaceholderOutsideProd() {
+        JwtService.validateSecret(PLACEHOLDER_SECRET, false);
+    }
+
+    @Test
+    void validateSecret_allowsRealSecretInProd() {
+        JwtService.validateSecret(SECRET, true);
+    }
+
+    @Test
+    void constructor_rejectsPlaceholderWhenProdProfileActive() {
+        MockEnvironment prod = new MockEnvironment();
+        prod.setActiveProfiles("prod");
+
+        assertThatThrownBy(() -> new JwtService(PLACEHOLDER_SECRET, EXPIRATION_MS, prod))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("app.jwt.secret");
+    }
+
+    @Test
+    void constructor_allowsPlaceholderWhenDevProfileActive() {
+        MockEnvironment dev = new MockEnvironment();
+        dev.setActiveProfiles("dev");
+
+        JwtService devService = new JwtService(PLACEHOLDER_SECRET, EXPIRATION_MS, dev);
+        String token = devService.generateToken(user());
+
+        assertThat(devService.validateToken(token)).isTrue();
+    }
+
+    @Test
+    void constructor_allowsRealSecretWhenProdProfileActive() {
+        MockEnvironment prod = new MockEnvironment();
+        prod.setActiveProfiles("prod");
+
+        JwtService prodService = new JwtService(SECRET, EXPIRATION_MS, prod);
+
+        assertThat(prodService.validateToken(prodService.generateToken(user()))).isTrue();
     }
 }

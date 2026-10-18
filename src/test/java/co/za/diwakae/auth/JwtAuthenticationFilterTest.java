@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -20,7 +21,7 @@ class JwtAuthenticationFilterTest {
     private static final String SECRET = "test-secret-key-at-least-32-bytes-long-1234567890";
     private static final long EXPIRATION_MS = 86_400_000L;
 
-    private final JwtService jwtService = new JwtService(SECRET, EXPIRATION_MS);
+    private final JwtService jwtService = new JwtService(SECRET, EXPIRATION_MS, new MockEnvironment());
     private final JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtService);
 
     private final MockHttpServletRequest request = new MockHttpServletRequest();
