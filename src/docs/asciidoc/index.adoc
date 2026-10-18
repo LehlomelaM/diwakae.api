@@ -46,15 +46,17 @@ include::{snippets}/auth-register-validation/response-body.adoc[]
 The status codes the API can produce are:
 
 * `400` -- validation failures (the `message` joins each field as `field: message`), malformed
-  request bodies, a missing or empty `genreIds` list, unknown city/genre ids, duplicate genre ids,
-  and more than three genres.
+  request bodies, over-length values (`email`, `name` and `title` are each capped at 255
+  characters), a past `eventDate`, a missing or empty `genreIds` list, unknown city/genre ids,
+  duplicate genre ids, and more than three genres.
 * `401` -- bad credentials (`Invalid credentials`). Requests rejected by Spring Security before
   reaching a controller also return `401`, but with an *empty* body (see <<_conventions>>).
 * `403` -- an authenticated caller lacking the required role, with an *empty* body
   (see <<_conventions>>).
 * `404` -- an unknown path that reaches Spring MVC, with the message `Not found` (a request that
   Spring Security rejects first still returns the empty-body `401`/`403` described above).
-* `409` -- a registration whose email is already registered.
+* `409` -- a registration whose email is already registered, including a different-case variant of
+  a registered address (emails are trimmed and lowercased before comparison).
 * `500` -- an unhandled exception or a 5xx `ResponseStatusException`, with the generic message
   `Internal server error`. The internal detail / developer-authored 5xx reason is logged
   server-side and never placed in the body.
@@ -95,13 +97,17 @@ Request fields:
 
 include::{snippets}/auth-register-success/request-fields.adoc[]
 
+`email` is trimmed and lowercased before it is stored, so a different-case duplicate of an
+existing address is rejected with `409` in the same way as the exact-case duplicate. `email` and
+`name` accept at most 255 characters each; longer values are rejected with `400`.
+
 Success response:
 
 include::{snippets}/auth-register-success/http-response.adoc[]
 
 include::{snippets}/auth-register-success/response-fields.adoc[]
 
-A duplicate email is rejected:
+A duplicate email -- including a different-case variant of a registered address -- is rejected:
 
 include::{snippets}/auth-register-duplicate/http-response.adoc[]
 
@@ -118,6 +124,9 @@ include::{snippets}/auth-login-success/http-request.adoc[]
 Request fields:
 
 include::{snippets}/auth-login-success/request-fields.adoc[]
+
+`email` is trimmed and lowercased before lookup, so login is case-insensitive: `Venue@Example.com`
+matches `venue@example.com`.
 
 Success response:
 
@@ -177,10 +186,13 @@ Request fields:
 
 include::{snippets}/events-create-success/request-fields.adoc[]
 
+`title` is required and accepts at most 255 characters; a longer title is rejected with `400`.
+
 `cityId` must reference an existing city (see <<_list_cities>>); an unknown id is rejected with `400`.
 
-`eventDate` is normalized to the SAST `+02:00` offset on storage and in the response
-(for example `"2026-10-01T17:00:00Z"` is returned as `"2026-10-01T19:00:00+02:00"`).
+`eventDate` must not be in the past: a value before the current instant is rejected with `400`
+(`eventDate must be in the future`). It is normalized to the SAST `+02:00` offset on storage and in
+the response (for example `"2026-10-01T17:00:00Z"` is returned as `"2026-10-01T19:00:00+02:00"`).
 
 `genreIds` is a required ordered list of genre ids, with **at least 1 and at most 3** entries.
 Omitting the field or sending an empty list is rejected with `400`
@@ -203,6 +215,14 @@ legacy event stored without any genres.
 Validation error:
 
 include::{snippets}/events-create-validation/http-response.adoc[]
+
+Over-length title (`400`):
+
+include::{snippets}/events-create-title-too-long/http-response.adoc[]
+
+Past `eventDate` (`400`):
+
+include::{snippets}/events-create-past-date/http-response.adoc[]
 
 Missing/empty genre ids (`400`):
 
