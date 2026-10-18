@@ -1,0 +1,212 @@
+package co.za.diwakae.deploy;
+
+import com.jayway.jsonpath.JsonPath;
+
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import java.security.SecureRandom;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Base64;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Prod-parity integration test: boots the real {@code prod} profile against a throwaway
+ * {@code postgres:18} container and proves the deployment wiring end to end — Flyway applies
+ * V1..V3 before Hibernate {@code validate} runs, the migrated schema serves the seeded reference
+ * data, actuator stays public, the H2 console is off, CORS honours the configured origin, and
+ * role-protected event creation persists.
+ *
+ * <p>This is the test that would have caught the Boot 4 packaging bug where raw
+ * {@code flyway-core} left Flyway auto-configuration inactive and prod failed on an empty schema.
+ * It is skipped automatically when Docker is unavailable and runs on the Docker-enabled CI runner
+ * ({@code .github/workflows/ci.yml}).
+ */
+@Testcontainers(disabledWithoutDocker = true)
+@SpringBootTest
+@ActiveProfiles("prod")
+class ProductionProfileIntegrationTest {
+
+    private static final String FRONTEND_ORIGIN = "https://app.example.com";
+    private static final String USER_EMAIL = "prod-user@example.com";
+    private static final String VENUE_EMAIL = "prod-venue@example.com";
+    private static final String PASSWORD = "Secret123!";
+    private static final String EVENT_TITLE = "Prod Parity Live";
+
+    /** Test-only signing key (48 random bytes); passes the prod fail-fast without a real secret. */
+    private static final String JWT_SECRET = randomSecret();
+
+    @Container
+    @ServiceConnection
+    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18");
+
+    @Autowired
+    private WebApplicationContext context;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired(required = false)
+    private Flyway flyway;
+
+    private MockMvc mockMvc;
+
+    @DynamicPropertySource
+    static void prodProperties(DynamicPropertyRegistry registry) {
+        // @ServiceConnection supplies the datasource at higher precedence, so the
+        // ${SPRING_DATASOURCE_*} placeholders in application-prod.properties are never resolved.
+        registry.add("app.jwt.secret", () -> JWT_SECRET);
+        registry.add("app.cors.allowed-origins", () -> FRONTEND_ORIGIN);
+    }
+
+    @BeforeEach
+    void setUp() {
+        mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                .apply(springSecurity())
+                .build();
+    }
+
+    @Test
+    void flyway_hasAppliedAllThreeMigrations() {
+        assertThat(flyway)
+                .as("Flyway auto-configuration must be active under the prod profile")
+                .isNotNull();
+
+        Integer applied = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history", Integer.class);
+        assertThat(applied).isEqualTo(3);
+    }
+
+    @Test
+    void referenceData_isServedFromTheMigratedSchema() throws Exception {
+        mockMvc.perform(get("/api/cities"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(4));
+
+        mockMvc.perform(get("/api/genres"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(7));
+    }
+
+    @Test
+    void actuatorHealth_isPublicAndReportsUp() throws Exception {
+        mockMvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
+    void h2Console_isNotRegisteredInProd() throws Exception {
+        mockMvc.perform(get("/h2-console/"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void cors_allowsOnlyTheConfiguredFrontendOrigin() throws Exception {
+        mockMvc.perform(get("/api/cities").header(HttpHeaders.ORIGIN, FRONTEND_ORIGIN))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, FRONTEND_ORIGIN));
+
+        mockMvc.perform(get("/api/cities").header(HttpHeaders.ORIGIN, "https://evil.example.com"))
+                .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
+    }
+
+    @Test
+    void eventCreation_enforcesRolesAndPersistsForVenue() throws Exception {
+        String userToken = register(USER_EMAIL, "USER", null);
+        String venueToken = register(VENUE_EMAIL, "VENUE", "Prod Venue");
+
+        Long cityId = firstId(getBody("/api/cities"));
+        Long genreId = firstId(getBody("/api/genres"));
+
+        // 19:00 SAST a month out keeps the payload deterministic and comfortably in the future.
+        OffsetDateTime eventDate = OffsetDateTime.now(ZoneOffset.ofHours(2)).plusDays(30)
+                .withHour(19).withMinute(0).withSecond(0).withNano(0);
+        String eventJson = """
+                {"title":"%s","description":"Created against the prod profile on PostgreSQL.",
+                 "cityId":%d,"eventDate":"%s","genreIds":[%d]}"""
+                .formatted(EVENT_TITLE, cityId, eventDate.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), genreId);
+
+        mockMvc.perform(post("/api/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(eventJson))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(eventJson))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + venueToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(eventJson))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value(EVENT_TITLE))
+                .andExpect(jsonPath("$.cityId").value(cityId.intValue()));
+
+        mockMvc.perform(get("/api/events"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].title").value(EVENT_TITLE))
+                .andExpect(jsonPath("$.content[0].cityId").value(cityId.intValue()));
+    }
+
+    private String register(String email, String role, String name) throws Exception {
+        String nameField = (name == null) ? "" : ",\"name\":\"" + name + "\"";
+        String response = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD
+                                + "\",\"role\":\"" + role + "\"" + nameField + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        return JsonPath.read(response, "$.token");
+    }
+
+    private String getBody(String uri) throws Exception {
+        return mockMvc.perform(get(uri))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+    }
+
+    private static Long firstId(String json) {
+        return ((Number) JsonPath.read(json, "$[0].id")).longValue();
+    }
+
+    private static String randomSecret() {
+        byte[] bytes = new byte[48];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.getEncoder().encodeToString(bytes);
+    }
+}
