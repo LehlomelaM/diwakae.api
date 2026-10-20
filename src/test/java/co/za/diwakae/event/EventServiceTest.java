@@ -7,8 +7,14 @@ import co.za.diwakae.city.dto.CityResponse;
 import co.za.diwakae.event.dto.EventDateRangeResponse;
 import co.za.diwakae.event.dto.EventFiltersResponse;
 import co.za.diwakae.event.dto.EventGenreResponse;
+import co.za.diwakae.event.dto.EventImageResponse;
 import co.za.diwakae.event.dto.EventRequest;
 import co.za.diwakae.event.dto.EventResponse;
+import co.za.diwakae.event.image.ImageProcessor;
+import co.za.diwakae.event.image.ImageStorage;
+import co.za.diwakae.event.image.MediaUrlBuilder;
+import co.za.diwakae.event.image.ProcessedImage;
+import co.za.diwakae.event.image.ProcessedVariant;
 import co.za.diwakae.genre.Genre;
 import co.za.diwakae.genre.GenreRepository;
 import co.za.diwakae.genre.GenreService;
@@ -21,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
@@ -30,17 +37,28 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -65,6 +83,18 @@ class EventServiceTest {
     @Mock
     private GenreService genreService;
 
+    @Mock
+    private EventImageRepository eventImageRepository;
+
+    @Mock
+    private ImageProcessor imageProcessor;
+
+    @Mock
+    private ImageStorage imageStorage;
+
+    @Mock
+    private MediaUrlBuilder mediaUrlBuilder;
+
     private EventService eventService;
 
     private static final String VENUE_EMAIL = "venue@example.com";
@@ -75,7 +105,26 @@ class EventServiceTest {
     @BeforeEach
     void setUp() {
         eventService = new EventService(
-                eventRepository, userRepository, cityRepository, genreRepository, cityService, genreService);
+                eventRepository, eventImageRepository, userRepository, cityRepository, genreRepository,
+                cityService, genreService, imageProcessor, imageStorage, mediaUrlBuilder,
+                new NoOpTransactionManager());
+    }
+
+    /** Runs TransactionTemplate callbacks immediately; commit/rollback are no-ops for unit tests. */
+    private static final class NoOpTransactionManager implements PlatformTransactionManager {
+
+        @Override
+        public TransactionStatus getTransaction(TransactionDefinition definition) {
+            return new SimpleTransactionStatus();
+        }
+
+        @Override
+        public void commit(TransactionStatus status) {
+        }
+
+        @Override
+        public void rollback(TransactionStatus status) {
+        }
     }
 
     private User venue() {
@@ -435,6 +484,296 @@ class EventServiceTest {
         assertThat(filters.dateRange()).isEqualTo(new EventDateRangeResponse(
                 OffsetDateTime.parse("2026-10-01T19:00:00+02:00"),
                 OffsetDateTime.parse("2026-10-30T19:00:00+02:00")));
+    }
+
+    @Test
+    void getEvents_mapsImagesWithOrderedVariantsAndRelativeUrls() {
+        Event event = Event.builder()
+                .id(42L)
+                .venue(venue())
+                .city(city())
+                .title("Live Jazz Night")
+                .eventDate(OffsetDateTime.parse("2026-10-01T19:00:00+02:00"))
+                .build();
+        event.getImages().add(EventImage.builder()
+                .id(8L)
+                .event(event)
+                .objectKey("events/42/key")
+                .position((short) 1)
+                .width(2000)
+                .height(1000)
+                .createdAt(Instant.now())
+                .build());
+        given(eventRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .willReturn(new PageImpl<>(List.of(event), PageRequest.of(0, 10), 1));
+        given(mediaUrlBuilder.url("events/42/key", 480)).willReturn("/media/events/42/key-480.jpg");
+        given(mediaUrlBuilder.url("events/42/key", 960)).willReturn("/media/events/42/key-960.jpg");
+        given(mediaUrlBuilder.url("events/42/key", 1600)).willReturn("/media/events/42/key-1600.jpg");
+
+        EventImageResponse image = eventService.getEvents(0, 10, EventFilter.empty())
+                .getContent().get(0).images().get(0);
+
+        assertThat(image.id()).isEqualTo(8L);
+        assertThat(image.position()).isEqualTo(1);
+        assertThat(image.width()).isEqualTo(2000);
+        assertThat(image.height()).isEqualTo(1000);
+        assertThat(image.variants()).extracting(variant -> variant.size())
+                .containsExactly("card", "medium", "large");
+        assertThat(image.variants()).extracting(variant -> variant.width())
+                .containsExactly(480, 960, 1600);
+        assertThat(image.variants()).extracting(variant -> variant.height())
+                .containsExactly(240, 480, 800);
+        assertThat(image.variants().get(0).url()).isEqualTo("/media/events/42/key-480.jpg");
+    }
+
+    @Test
+    void addImage_storesVariantsPersistsFirstFreePositionAndMapsResponse() {
+        Event event = Event.builder()
+                .id(42L)
+                .venue(venue())
+                .city(city())
+                .title("Live Jazz Night")
+                .eventDate(futureDate())
+                .build();
+        event.getImages().add(EventImage.builder()
+                .id(7L)
+                .event(event)
+                .objectKey("events/42/first")
+                .position((short) 1)
+                .width(1000)
+                .height(500)
+                .createdAt(Instant.now())
+                .build());
+        given(eventRepository.findWithImagesById(42L)).willReturn(Optional.of(event));
+        given(eventRepository.findWithImagesByIdForUpdate(42L)).willReturn(Optional.of(event));
+
+        MultipartFile file = new MockMultipartFile(
+                "file", "photo.jpg", "image/jpeg", "image-bytes".getBytes(StandardCharsets.UTF_8));
+        ProcessedImage processed = new ProcessedImage(1000, 500, List.of(
+                new ProcessedVariant("card", 480, 240, new byte[] {1}),
+                new ProcessedVariant("medium", 960, 480, new byte[] {2})));
+        given(imageProcessor.process(file)).willReturn(processed);
+        given(imageStorage.store(42L, processed.variants())).willReturn("events/42/new");
+        given(eventImageRepository.saveAndFlush(any(EventImage.class))).willAnswer(invocation -> {
+            EventImage image = invocation.getArgument(0);
+            image.setId(9L);
+            return image;
+        });
+        given(mediaUrlBuilder.url("events/42/new", 480)).willReturn("/media/events/42/new-480.jpg");
+        given(mediaUrlBuilder.url("events/42/new", 960)).willReturn("/media/events/42/new-960.jpg");
+
+        EventImageResponse response = eventService.addImage(42L, file, 1L);
+
+        assertThat(response.id()).isEqualTo(9L);
+        assertThat(response.position()).isEqualTo(2);
+        assertThat(response.width()).isEqualTo(1000);
+        assertThat(response.height()).isEqualTo(500);
+        assertThat(response.variants()).extracting(variant -> variant.size())
+                .containsExactly("card", "medium");
+
+        ArgumentCaptor<EventImage> captor = ArgumentCaptor.forClass(EventImage.class);
+        verify(eventImageRepository).saveAndFlush(captor.capture());
+        assertThat(captor.getValue().getObjectKey()).isEqualTo("events/42/new");
+        assertThat(captor.getValue().getPosition()).isEqualTo((short) 2);
+        assertThat(captor.getValue().getWidth()).isEqualTo(1000);
+        assertThat(captor.getValue().getHeight()).isEqualTo(500);
+        assertThat(captor.getValue().getCreatedAt()).isNotNull();
+    }
+
+    @Test
+    void addImage_throws404WhenEventDoesNotExist() {
+        given(eventRepository.findWithImagesById(404L)).willReturn(Optional.empty());
+
+        assertThatThrownBy(() -> eventService.addImage(404L, null, VENUE_ID))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.NOT_FOUND));
+
+        verify(imageProcessor, never()).process(any());
+    }
+
+    @Test
+    void addImage_throws403WhenVenueDoesNotOwnTheEvent() {
+        Event event = Event.builder().id(42L).venue(venue()).city(city()).build();
+        given(eventRepository.findWithImagesById(42L)).willReturn(Optional.of(event));
+
+        assertThatThrownBy(() -> eventService.addImage(42L, null, 99L))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.FORBIDDEN));
+
+        verify(imageProcessor, never()).process(any());
+    }
+
+    @Test
+    void addImage_throws400WhenEventAlreadyHasThreeImages() {
+        Event event = Event.builder().id(42L).venue(venue()).city(city()).build();
+        for (short position = 1; position <= 3; position++) {
+            event.getImages().add(EventImage.builder()
+                    .id((long) position)
+                    .event(event)
+                    .objectKey("events/42/" + position)
+                    .position(position)
+                    .width(800)
+                    .height(600)
+                    .createdAt(Instant.now())
+                    .build());
+        }
+        given(eventRepository.findWithImagesById(42L)).willReturn(Optional.of(event));
+
+        assertThatThrownBy(() -> eventService.addImage(42L, null, VENUE_ID))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("at most 3 images")
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        verify(imageProcessor, never()).process(any());
+        verify(imageStorage, never()).store(any(), anyList());
+    }
+
+    @Test
+    void addImage_deletesWrittenFilesWhenPersistenceFails() {
+        Event event = Event.builder().id(42L).venue(venue()).city(city()).build();
+        given(eventRepository.findWithImagesById(42L)).willReturn(Optional.of(event));
+        given(eventRepository.findWithImagesByIdForUpdate(42L)).willReturn(Optional.of(event));
+
+        MultipartFile file = new MockMultipartFile(
+                "file", "photo.jpg", "image/jpeg", "image-bytes".getBytes(StandardCharsets.UTF_8));
+        ProcessedImage processed = new ProcessedImage(1000, 500,
+                List.of(new ProcessedVariant("card", 480, 240, new byte[] {1})));
+        given(imageProcessor.process(file)).willReturn(processed);
+        given(imageStorage.store(42L, processed.variants())).willReturn("events/42/new");
+        given(eventImageRepository.saveAndFlush(any(EventImage.class)))
+                .willThrow(new RuntimeException("database unavailable"));
+
+        assertThatThrownBy(() -> eventService.addImage(42L, file, VENUE_ID))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("database unavailable");
+
+        verify(imageStorage).deleteAll("events/42/new");
+    }
+
+    @Test
+    void addImage_deletesWrittenFilesWhenTheLockedRecheckFindsNoFreeSlot() {
+        Event event = Event.builder().id(42L).venue(venue()).city(city()).build();
+        given(eventRepository.findWithImagesById(42L)).willReturn(Optional.of(event));
+
+        MultipartFile file = new MockMultipartFile(
+                "file", "photo.jpg", "image/jpeg", "image-bytes".getBytes(StandardCharsets.UTF_8));
+        ProcessedImage processed = new ProcessedImage(1000, 500,
+                List.of(new ProcessedVariant("card", 480, 240, new byte[] {1})));
+        given(imageProcessor.process(file)).willReturn(processed);
+        given(imageStorage.store(42L, processed.variants())).willReturn("events/42/new");
+
+        // Another upload filled all three positions while phase 2 was running.
+        Event lockedEvent = Event.builder().id(42L).venue(venue()).city(city()).build();
+        for (short position = 1; position <= 3; position++) {
+            lockedEvent.getImages().add(EventImage.builder()
+                    .id((long) position)
+                    .event(lockedEvent)
+                    .objectKey("events/42/" + position)
+                    .position(position)
+                    .width(800)
+                    .height(600)
+                    .createdAt(Instant.now())
+                    .build());
+        }
+        given(eventRepository.findWithImagesByIdForUpdate(42L)).willReturn(Optional.of(lockedEvent));
+
+        assertThatThrownBy(() -> eventService.addImage(42L, file, VENUE_ID))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("at most 3 images")
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        verify(imageStorage).deleteAll("events/42/new");
+    }
+
+    @Test
+    void deleteImage_removesTheRowAndAllVariantFiles() {
+        Event event = Event.builder().id(42L).venue(venue()).city(city()).build();
+        EventImage image = EventImage.builder()
+                .id(8L)
+                .event(event)
+                .objectKey("events/42/key")
+                .position((short) 1)
+                .width(1000)
+                .height(500)
+                .createdAt(Instant.now())
+                .build();
+        event.getImages().add(image);
+        given(eventRepository.findWithImagesById(42L)).willReturn(Optional.of(event));
+
+        eventService.deleteImage(42L, 8L, VENUE_ID);
+
+        InOrder order = inOrder(eventImageRepository, imageStorage);
+        order.verify(eventImageRepository).delete(image);
+        order.verify(eventImageRepository).flush();
+        order.verify(imageStorage).deleteAll("events/42/key");
+        assertThat(event.getImages()).isEmpty();
+    }
+
+    @Test
+    void deleteImage_doesNotDeleteFilesWhenTheDatabaseDeleteFails() {
+        Event event = Event.builder().id(42L).venue(venue()).city(city()).build();
+        EventImage image = EventImage.builder()
+                .id(8L)
+                .event(event)
+                .objectKey("events/42/key")
+                .position((short) 1)
+                .width(1000)
+                .height(500)
+                .createdAt(Instant.now())
+                .build();
+        event.getImages().add(image);
+        given(eventRepository.findWithImagesById(42L)).willReturn(Optional.of(event));
+        org.mockito.BDDMockito.willThrow(new RuntimeException("database unavailable"))
+                .given(eventImageRepository).flush();
+
+        assertThatThrownBy(() -> eventService.deleteImage(42L, 8L, VENUE_ID))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("database unavailable");
+
+        verify(imageStorage, never()).deleteAll(any());
+    }
+
+    @Test
+    void deleteImage_doesNotFailTheRequestWhenFileDeletionFails() {
+        Event event = Event.builder().id(42L).venue(venue()).city(city()).build();
+        EventImage image = EventImage.builder()
+                .id(8L)
+                .event(event)
+                .objectKey("events/42/key")
+                .position((short) 1)
+                .width(1000)
+                .height(500)
+                .createdAt(Instant.now())
+                .build();
+        event.getImages().add(image);
+        given(eventRepository.findWithImagesById(42L)).willReturn(Optional.of(event));
+        org.mockito.BDDMockito.willThrow(new ResponseStatusException(
+                        HttpStatus.INTERNAL_SERVER_ERROR, "disk unavailable"))
+                .given(imageStorage).deleteAll("events/42/key");
+
+        assertThatCode(() -> eventService.deleteImage(42L, 8L, VENUE_ID)).doesNotThrowAnyException();
+
+        verify(eventImageRepository).delete(image);
+        verify(eventImageRepository).flush();
+        verify(imageStorage).deleteAll("events/42/key");
+    }
+
+    @Test
+    void deleteImage_throws404WhenImageDoesNotBelongToTheEvent() {
+        Event event = Event.builder().id(42L).venue(venue()).city(city()).build();
+        given(eventRepository.findWithImagesById(42L)).willReturn(Optional.of(event));
+
+        assertThatThrownBy(() -> eventService.deleteImage(42L, 8L, VENUE_ID))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.NOT_FOUND));
+
+        verify(eventImageRepository, never()).delete(any(EventImage.class));
+        verify(imageStorage, never()).deleteAll(any());
     }
 
     @Test

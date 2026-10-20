@@ -24,7 +24,8 @@ class FlywayWiringTest {
     private static final List<String> MIGRATIONS = List.of(
             "db/migration/V1__baseline.sql",
             "db/migration/V2__seed_reference_data.sql",
-            "db/migration/V3__normalize_user_emails.sql");
+            "db/migration/V3__normalize_user_emails.sql",
+            "db/migration/V4__event_images.sql");
 
     @Test
     void flywayAutoConfiguration_isOnTheClasspath() {

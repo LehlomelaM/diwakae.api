@@ -15,9 +15,15 @@ import org.springframework.restdocs.payload.FieldDescriptor;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -27,6 +33,7 @@ import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.docu
 import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.documentationConfiguration;
 import static org.springframework.restdocs.payload.PayloadDocumentation.fieldWithPath;
 import static org.springframework.restdocs.payload.PayloadDocumentation.responseFields;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -84,6 +91,81 @@ class GlobalExceptionHandlerTest {
                 .andExpect(jsonPath("$.status").value(401))
                 .andExpect(jsonPath("$.error").value("Unauthorized"))
                 .andExpect(jsonPath("$.message").value(ErrorMessages.INVALID_CREDENTIALS));
+    }
+
+    @Test
+    void maxUploadSizeExceeded_mapsTo413() throws Exception {
+        mockMvc.perform(post("/test/max-upload-size"))
+                .andExpect(status().isContentTooLarge())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(413))
+                .andExpect(jsonPath("$.error").value("Content Too Large"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.UPLOAD_TOO_LARGE));
+    }
+
+    @Test
+    void unsupportedMediaType_mapsTo415() throws Exception {
+        mockMvc.perform(post("/test/unsupported-media-type"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(415))
+                .andExpect(jsonPath("$.error").value("Unsupported Media Type"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.UNSUPPORTED_MEDIA_TYPE));
+    }
+
+    @Test
+    void methodNotSupported_mapsTo405WithoutLeakingMessage() throws Exception {
+        mockMvc.perform(post("/test/method-not-supported"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(405))
+                .andExpect(jsonPath("$.error").value("Method Not Allowed"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.METHOD_NOT_ALLOWED))
+                .andExpect(content().string(not(containsString("sensitive internal detail"))))
+                .andDo(document("errors-method-not-allowed", responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
+    void wrongHttpMethodOnExistingRoute_mapsTo405Not500() throws Exception {
+        mockMvc.perform(get("/test/validation"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(405))
+                .andExpect(jsonPath("$.error").value("Method Not Allowed"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.METHOD_NOT_ALLOWED));
+    }
+
+    @Test
+    void mediaTypeNotAcceptable_mapsTo406WithoutLeakingMessage() throws Exception {
+        mockMvc.perform(post("/test/not-acceptable"))
+                .andExpect(status().isNotAcceptable())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(406))
+                .andExpect(jsonPath("$.error").value("Not Acceptable"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.NOT_ACCEPTABLE))
+                .andExpect(content().string(not(containsString("sensitive internal detail"))))
+                .andDo(document("errors-not-acceptable", responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
+    void missingRequestPart_mapsTo400() throws Exception {
+        mockMvc.perform(post("/test/missing-request-part"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.MISSING_REQUEST_PART));
+    }
+
+    @Test
+    void multipartException_mapsTo400WithoutLeakingInternals() throws Exception {
+        mockMvc.perform(post("/test/multipart-error"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.MALFORMED_MULTIPART_REQUEST))
+                .andExpect(content().string(not(containsString("sensitive internal detail"))));
     }
 
     @Test
@@ -146,6 +228,36 @@ class GlobalExceptionHandlerTest {
         @PostMapping("/test/bad-credentials")
         void badCredentials() {
             throw new BadCredentialsException("Invalid credentials");
+        }
+
+        @PostMapping("/test/max-upload-size")
+        void maxUploadSize() {
+            throw new MaxUploadSizeExceededException(1024L);
+        }
+
+        @PostMapping("/test/unsupported-media-type")
+        void unsupportedMediaType() throws HttpMediaTypeNotSupportedException {
+            throw new HttpMediaTypeNotSupportedException("sensitive internal detail");
+        }
+
+        @PostMapping("/test/method-not-supported")
+        void methodNotSupported() throws HttpRequestMethodNotSupportedException {
+            throw new HttpRequestMethodNotSupportedException("POST sensitive internal detail");
+        }
+
+        @PostMapping("/test/not-acceptable")
+        void notAcceptable() throws HttpMediaTypeNotAcceptableException {
+            throw new HttpMediaTypeNotAcceptableException("sensitive internal detail");
+        }
+
+        @PostMapping("/test/missing-request-part")
+        void missingRequestPart() throws MissingServletRequestPartException {
+            throw new MissingServletRequestPartException("image");
+        }
+
+        @PostMapping("/test/multipart-error")
+        void multipartError() {
+            throw new MultipartException("sensitive internal detail");
         }
 
         @PostMapping("/test/status-4xx")

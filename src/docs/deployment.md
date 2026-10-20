@@ -1,10 +1,16 @@
 # Diwakae API — Deployment Plan
 
-Scope: the Spring Boot backend in this repository (`diwakae`). The React frontend (`diwakae.ui`) is
-out of scope except for the CORS origin value it requires on the backend.
+Scope: the Spring Boot backend in this repository (`diwakae`) and the public edge that serves it.
+The React frontend (`diwakae.ui`) is deployed to the same origin: nginx serves its build at
+`https://diwakae.com` and proxies `/api` to the backend on loopback, so the API has no public
+hostname of its own and no CORS is involved.
+
+Event images are part of this plan: the API writes 480/960/1600 px JPEG variants under
+`/opt/diwakae/media`, PostgreSQL stores only their metadata (`event_images`, migration V4), and
+nginx serves `/media/` from the same directory.
 
 Recommended defaults recorded in section 9 (unmanaged Linux VPS on cloud.co.za, systemd deploy,
-Flyway + seed + actuator pre-flight, `api.<domain>`). Adjust before executing.
+Flyway + seed + actuator pre-flight, `diwakae.com` same-origin edge). Adjust before executing.
 
 ---
 
@@ -36,17 +42,19 @@ recommended for comfort. App and database share the box.
 | Port 8080; `spring.profiles.default=dev` | `application.properties:3,10` | If `SPRING_PROFILES_ACTIVE=prod` is forgotten, the app boots on in-memory H2 and loses all data on restart |
 | Prod requires `SPRING_DATASOURCE_URL/USERNAME/PASSWORD` | `application-prod.properties:3-5` | No defaults; boot fails if unset |
 | Production runs PostgreSQL 18.6 | live server (`SELECT version()`; Phase 3 install) | JDBC driver and Flyway are Boot-managed, so no app-side version pin |
-| `ddl-auto=validate`; schema from Flyway | `application-prod.properties:6`, `db/migration/` | Baseline V1, seed V2 and email normalization V3 create/evolve the schema; Hibernate `validate` proves code/schema agreement on every boot |
+| `ddl-auto=validate`; schema from Flyway | `application-prod.properties:6`, `db/migration/` | Baseline V1, seed V2, email normalization V3 and event-image V4 create/evolve the schema; Hibernate `validate` proves code/schema agreement on every boot |
 | `import.sql` is dev-only demo data | `import.sql:1-5`, `db/migration/V2__seed_reference_data.sql` | Prod reference data (4 cities, 7 genres) is seeded by Flyway V2; the demo venue/events remain dev-only |
-| JWT secret is a committed placeholder | `application.properties:19-20` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out |
-| CORS defaults to `http://localhost:5173` | `application.properties:27` | Must set `CORS_ALLOWED_ORIGINS` to the real frontend origin |
-| Actuator health endpoint | `build.gradle`, `application.properties` | `GET /actuator/health` is exposed for uptime monitoring and load-balancer probes |
+| Event images stored on local disk, max 3 per event, JPEG variants at 480/960/1600 px | `db/migration/V4__event_images.sql`, `application.properties:15-24`, `application-prod.properties:14-16` | DB stores metadata only (`object_key`, `position`, dimensions); files live under `app.media.root` — `./build/media` in dev (git-ignored), `/opt/diwakae/media` in prod — and nginx serves `/media/` from that directory |
+| Upload limits: 10 MB per file, 12 MB per request | `application.properties:15-18` | nginx keeps the 1 MB server-wide cap and raises only the image-upload location to 13m for multipart overhead |
+| JWT secret is a committed placeholder | `application.properties:30-31` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out |
+| CORS defaults to `http://localhost:5173`; dev-only | `application.properties:38` | Prod is same-origin (nginx serves the frontend and proxies `/api` on one host), so no cross-origin request occurs and `CORS_ALLOWED_ORIGINS` is not required |
+| Actuator health endpoint | `build.gradle`, `application.properties:5-6`, `SecurityConfig.java:51` | `GET /actuator/health` is the only public non-`/api` **API** route: nginx proxies that exact path and 404s the rest of `/actuator`; it returns only `{"status":"UP"}` (`show-details` defaults to `never`). `/media/**` is the other public path, but it is not an API endpoint: it is static event media served directly by nginx (and by the app in dev) |
 | CI: GitHub Actions build + docs; no Dockerfile | `.github/workflows/ci.yml` | Pushes/PRs to `master` run `./gradlew clean check asciidoctor`, including `verifyBootJar` and the Testcontainers prod-parity test; the artifact is still shipped manually (Phase 8) |
-| Stateless JWT auth, CSRF disabled | `config/SecurityConfig.java:29-31` | Horizontal scaling is easy later; `anyRequest().authenticated()` means any new public endpoint (e.g. `/actuator/health`) must be explicitly permitted |
+| Stateless JWT auth, CSRF disabled | `config/SecurityConfig.java:29-31` | Horizontal scaling is easy later; `anyRequest().authenticated()` means any new public endpoint (e.g. `/actuator/health` or `GET /media/**`) must be explicitly permitted |
 
 **The schema and seed blockers are closed by the Phase 0 changes already applied in this
-repository; external configuration (env vars, secrets, CORS) is still required before the first
-production boot.**
+repository; external configuration (env vars, secrets) is still required before the first
+production boot, and the nginx edge (Phase 6) must be in place.**
 
 ## 3. Deployment options evaluated
 
@@ -83,7 +91,7 @@ production boot.**
    automatically before JPA starts.
 
 2. **`src/main/resources/db/migration/V1__baseline.sql`** — must match the entities exactly
-   (`User`, `Event`, `EventGenre`, `City`, `Genre`):
+   (`User`, `Event`, `EventGenre`, `City`, `Genre`; `EventImage` is added by V4):
 
    ```sql
    CREATE TABLE users (
@@ -137,23 +145,49 @@ production boot.**
    INSERT INTO genres (name) VALUES ('Amapiano'), ('Afro beats'), ('Kwaito'), ('House'), ('hip-hop'), ('jazz'), ('Other');
    ```
 
-4. **Health endpoint**: add `spring-boot-starter-actuator`; add
+4. **`src/main/resources/db/migration/V4__event_images.sql`** — event-image metadata for
+   `diwakae-event` (up to 3 images per event, unique position, cascade on event delete):
+
+   ```sql
+   CREATE TABLE event_images (
+     id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+     event_id BIGINT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+     object_key VARCHAR(255) NOT NULL,
+     position SMALLINT NOT NULL,
+     width INTEGER NOT NULL,
+     height INTEGER NOT NULL,
+     created_at TIMESTAMPTZ NOT NULL,
+     CONSTRAINT uk_event_images_event_position UNIQUE (event_id, position),
+     CONSTRAINT ck_event_images_position CHECK (position BETWEEN 1 AND 3)
+   );
+   CREATE INDEX idx_event_images_event_id ON event_images (event_id);
+   ```
+
+   The table stores metadata only: `object_key` points at the JPEG variants on disk (480/960/1600
+   px). Deleting an event cascades the rows, but `diwakae-event` must also remove the files.
+   EXIF orientation is read with `com.drewnoakes:metadata-extractor:2.21.0` (Maven Central current
+   stable), the only image dependency added for this feature. `SecurityConfig` already permits
+   `GET /media/**` and role-gates the image upload/delete routes.
+
+5. **Health endpoint**: add `spring-boot-starter-actuator`; add
    `management.endpoints.web.exposure.include=health` to `application.properties`; permit it in
    `SecurityConfig` (otherwise `anyRequest().authenticated()` answers 401):
    `.requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()`.
 
-5. **Proxy/hardening in `application-prod.properties`**:
+6. **Proxy/hardening in `application-prod.properties`**:
    ```properties
    server.forward-headers-strategy=framework
    server.address=127.0.0.1
+   app.media.root=${APP_MEDIA_ROOT:/opt/diwakae/media}
    ```
    The loopback bind means only nginx can reach Tomcat; if containerizing later, bind `0.0.0.0`
-   inside the container instead.
+   inside the container instead. The media root defaults to `/opt/diwakae/media` in prod and to
+   `./build/media` in dev (`application.properties`), which is inside the git-ignored `build/`.
 
-6. **Build**: `./gradlew clean build` (tests + JAR); the artifact name is pinned to
+7. **Build**: `./gradlew clean build` (tests + JAR); the artifact name is pinned to
    `build/libs/diwakae.jar` via `bootJar { archiveFileName = 'diwakae.jar' }`. The `verifyBootJar`
    task (wired into `check`) opens the JAR with `zipTree` and fails unless it contains
-   `BOOT-INF/lib/spring-boot-flyway-*.jar` plus `BOOT-INF/classes/db/migration/V1..V3`; run it
+   `BOOT-INF/lib/spring-boot-flyway-*.jar` plus `BOOT-INF/classes/db/migration/V1..V4`; run it
    directly with `./gradlew bootJar verifyBootJar`.
 
    Shortcut alternative to Flyway (not recommended): boot once with `ddl-auto=update`, insert
@@ -162,10 +196,10 @@ production boot.**
 ### Phase 1 — Provision (cloud.co.za panel)
 
 1. Order Linux VPS **LN1** (2 vCPU / 4 GB / 80 GB, R260/m), KVM, Ubuntu **24.04**, root access.
-2. Note the free static IP. In the DNS manager add `A` record `api.<yourdomain>` -> VPS IP (and
-   later `app.<yourdomain>` for the frontend).
-3. Optional Acronis backups (from R249/m) in addition to the pg_dump cron in Phase 4. Keep at least
-   one offsite copy of database dumps.
+2. Note the free static IP. In the DNS manager add `A` records `diwakae.com` and `www.diwakae.com`
+   -> VPS IP. Do not create an `api.` record: the API is only reachable through the frontend origin.
+3. Optional Acronis backups (from R249/m) in addition to the pg_dump/media cron in Phase 4. Keep at
+   least one offsite copy of database dumps and media archives.
 
 ### Phase 2 — Server hardening (first SSH as root)
 
@@ -218,16 +252,34 @@ psql "postgresql://diwakae:<strong-password>@localhost:5432/diwakae" -c 'select 
   set -e
   mkdir -p /var/backups/diwakae
   sudo -u postgres pg_dump -Fc diwakae > "/var/backups/diwakae/diwakae-$(date +%F).dump"
+  # Event images are part of the data: archive the media tree next to the database dump.
+  tar -czf "/var/backups/diwakae/media-$(date +%F).tar.gz" -C /opt/diwakae media
   find /var/backups/diwakae -name '*.dump' -mtime +14 -delete
+  find /var/backups/diwakae -name 'media-*.tar.gz' -mtime +14 -delete
   ```
 
-  Add a weekly offsite copy (`rclone` or scp) and perform a test restore before go-live.
+  Add a weekly offsite copy (`rclone` or scp) of both the dumps and the media archives, and perform
+  a test restore before go-live. A database-only backup is incomplete once events have images.
+
+- **Media growth**: every uploaded image produces the 480/960/1600 px JPEG variants, so
+  `/opt/diwakae/media` only grows. Monitor `df -h /opt` and `du -sh /opt/diwakae/media`, alert well
+  before the 80 GB disk fills, and keep an offsite copy for disaster recovery.
+- **Image deletion is DB-first; file cleanup is best-effort.** Removing an image commits the
+  `event_images` row delete first, then `diwakae-event` deletes the 480/960/1600 px variant files.
+  If the filesystem delete fails the failure is logged
+  (`Could not delete event image files for ...; database work has already completed`), the database
+  work is **not** rolled back, and the API still returns 204 — so a rare orphaned variant file can
+  remain on disk after an otherwise successful delete. `ON DELETE CASCADE` removes `event_images`
+  rows but never the files. Periodic cleanup is manual: compare the `<uuid>` file prefixes under
+  `/opt/diwakae/media/events/<id>/` with the `object_key` values in `event_images`, and remove
+  variants whose key no longer has a row.
 
 ### Phase 5 — Deploy the JAR + systemd service
 
 ```bash
 sudo adduser --system --group --home /opt/diwakae diwakae
 sudo install -o diwakae -g diwakae -m 644 diwakae.jar /opt/diwakae/diwakae.jar
+sudo install -d -o diwakae -g diwakae -m 755 /opt/diwakae/media
 sudo mkdir -p /etc/diwakae && sudo touch /etc/diwakae/diwakae.env && sudo chmod 600 /etc/diwakae/diwakae.env
 ```
 
@@ -239,7 +291,7 @@ SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/diwakae
 SPRING_DATASOURCE_USERNAME=diwakae
 SPRING_DATASOURCE_PASSWORD=<strong-password>
 APP_JWT_SECRET=<openssl rand -base64 48>
-CORS_ALLOWED_ORIGINS=https://app.<yourdomain>
+APP_MEDIA_ROOT=/opt/diwakae/media
 ```
 
 `/etc/systemd/system/diwakae.service`:
@@ -269,31 +321,91 @@ ReadWritePaths=/opt/diwakae
 WantedBy=multi-user.target
 ```
 
+`/opt/diwakae/media` is the event-image store. It lives under `/opt/diwakae`, so the existing
+`ReadWritePaths=/opt/diwakae` already grants the service write access under `ProtectSystem=strict`
+— no extra systemd sandbox exception is needed. nginx reads the same directory (Phase 6).
+
+**Media ownership and permissions.** nginx workers run as `www-data` and serve `/media/` straight
+from this directory, while the app runs as `diwakae`. The tree must therefore be readable **and
+traversable** across users:
+
+- owner/group: `diwakae:diwakae` (`install -d -o diwakae -g diwakae` above);
+- directories (including the per-event `events/<id>/` directories the app creates): mode `0755`
+  (`rwxr-xr-x`) so `www-data` can traverse them; the app creates them with the default directory
+  mode and the parent `/opt/diwakae` is traversable too — check with `namei -l /opt/diwakae/media`;
+- variant files (`<uuid>-480.jpg`, `-960.jpg`, `-1600.jpg`): mode `0644` (`rw-r--r--`). The app
+  writes them that way deliberately; the JDK temp-file default of `0600` would make every variant
+  a 403 for nginx.
+
+If you tighten the app umask or restore media from an archive that lost its modes, re-apply:
+
+```bash
+sudo chown -R diwakae:diwakae /opt/diwakae/media
+sudo find /opt/diwakae/media -type d -exec chmod 755 {} +
+sudo find /opt/diwakae/media -type f -name '*.jpg' -exec chmod 644 {} +
+```
+
+Do not "fix" a 403 by running nginx as `diwakae`; keep the service and the web server users
+separate and make only the media tree readable.
+
 ```bash
 sudo systemctl daemon-reload && sudo systemctl enable --now diwakae
-journalctl -u diwakae -f    # expect Flyway "Successfully applied 3 migrations", then startup
+journalctl -u diwakae -f    # expect Flyway to apply the outstanding migrations (fresh DB: 4; existing V1-V3 install: V4 only), then startup
 curl -s http://127.0.0.1:8080/actuator/health   # {"status":"UP"}
 ```
 
-### Phase 6 — nginx reverse proxy + TLS
+### Phase 6 — nginx edge (frontend + same-origin API proxy) + TLS
 
-`/etc/nginx/sites-available/diwakae` (add `limit_req_zone $binary_remote_addr zone=auth:10m rate=5r/m;`
-to the `http` context, e.g. a file in `conf.d/`, for login throttling):
+The API is not published on its own hostname. nginx serves the `diwakae.ui` build at
+`https://diwakae.com` (and `www.diwakae.com`) and proxies `/api` to the Spring Boot app on
+`127.0.0.1:8080`. Because the browser only ever talks to one origin, no CORS configuration is
+needed.
+
+Deploy the frontend build to `/home/lehlomela/diwakae-ui-app` (`npm run build` in `diwakae.ui` ->
+copy `dist/`). Then:
+
+`/etc/nginx/conf.d/diwakae-limits.conf` — the rate-limit zone must live in the `http` context;
+define it once here so the vhost's `limit_req` can reference it:
+
+```nginx
+# Rate-limit bucket keyed by client IP: 5 requests/min sustained, state in a 10 MB shared zone
+limit_req_zone $binary_remote_addr zone=auth:10m rate=5r/m;
+```
+
+`/etc/nginx/sites-available/diwakae` — keep Certbot's `# managed by Certbot` lines untouched
+(`certbot renew` only rewrites those). The port-80 block already redirects both hostnames to
+HTTPS, so it needs no change:
 
 ```nginx
 server {
-    listen 80;
-    server_name api.<yourdomain>;
-    location / { return 301 https://$host$request_uri; }
-}
+    server_name diwakae.com www.diwakae.com;   # the only public hostnames
+    root /home/lehlomela/diwakae-ui-app;      # diwakae.ui build output (dist/)
+    index index.html;                          # file served for directory requests
 
-server {
-    listen 443 ssl;
-    server_name api.<yourdomain>;
-    client_max_body_size 1m;
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/diwakae.com/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/diwakae.com/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
 
+    client_max_body_size 1m;                  # reject request bodies over 1 MB with 413
+
+    # Login/register: rate-limit first (5/min per IP, burst 5), then proxy to the API
     location /api/auth/ {
-        limit_req zone=auth burst=5 nodelay;
+        limit_req zone=auth burst=5 nodelay;              # 5 quick auth calls allowed, then throttled
+        proxy_pass http://127.0.0.1:8080;                 # forward to Spring Boot on loopback
+        proxy_set_header Host $host;                      # pass the original hostname
+        proxy_set_header X-Real-IP $remote_addr;          # pass the real client IP
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;  # append client to the chain
+        proxy_set_header X-Forwarded-Proto $scheme;       # tell the app the client spoke HTTPS
+    }
+
+    # Event-image upload only: POST /api/events/{id}/images. The app caps one file at 10 MB and
+    # the whole request at 12 MB; 13m leaves room for multipart boundaries/headers. This is a
+    # regex location, so it overrides the /api/ prefix for this one route and the server-wide
+    # 1m limit stays in force everywhere else.
+    location ~ ^/api/events/[0-9]+/images/?$ {
+        client_max_body_size 13m;
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -301,6 +413,7 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
+    # Everything else under /api, unthrottled
     location /api/ {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
@@ -309,32 +422,82 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-    location = /actuator/health {
-        proxy_pass http://127.0.0.1:8080;
+    # Event images: root maps /media/<object_key> to /opt/diwakae/media/<object_key>.
+    # Keys are immutable (variants are never rewritten), so they can be cached for a year.
+    location /media/ {
+        root /opt/diwakae;
+        sendfile on;
+        autoindex off;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header X-Content-Type-Options nosniff;
+        try_files $uri =404;
     }
 
-    location / { return 404; }
+    # Public liveness probe only (exact path); everything else under /actuator stays private
+    location = /actuator/health { proxy_pass http://127.0.0.1:8080; }
+    location /actuator { return 404; }        # the exact match above wins for /actuator/health
+
+    location / {
+        try_files $uri $uri/ /index.html;     # SPA fallback for client-side routes
+    }
 }
 ```
 
+Notes:
+- The `/api/auth/`, `/api/`, `/api/events/{id}/images` and `/media/` locations are all more
+  specific than `/`, so the SPA fallback cannot swallow API or media routes.
+- The image-upload regex location is checked after the prefix locations and wins for that URI,
+  which is how the larger body limit stays scoped to uploads; the rest of the server keeps 1m.
+- nginx 1.28.3 defaults `proxy_http_version` to `1.0` (becomes `1.1` in 1.29.7); this is fine for
+  the app. Add `proxy_http_version 1.1;` to both API locations only if you later configure
+  upstream keepalive.
+- The backend already matches this edge: `server.forward-headers-strategy=framework`,
+  `server.address=127.0.0.1` (`application-prod.properties:10-12`), `/actuator/health` permitted
+  (`SecurityConfig.java:51`), health the only exposed endpoint (`application.properties:5-6`).
+  `app.media.root` is `/opt/diwakae/media` (`application-prod.properties:14-16`), the same tree
+  the `/media/` location serves.
+- nginx reads the media files itself (it does not proxy them), so `www-data` needs `r-x` on
+  `/opt/diwakae` and `/opt/diwakae/media` plus `r` on each `*.jpg`. The app creates directories
+  `0755` and variant files `0644` for exactly this reason (Phase 5); a `0600` file or a
+  non-traversable directory is served as 403 regardless of this config.
+- **You apply these nginx changes**: the deployment process ships only the JAR; it never edits
+  `/etc/nginx` or restarts nginx. Review, run `sudo nginx -t`, then reload.
+
 ```bash
-sudo ln -s /etc/nginx/sites-available/diwakae /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d api.<yourdomain> --redirect -m <you>@<domain> --agree-tos -n
+sudo certbot --nginx -d diwakae.com -d www.diwakae.com --redirect -m <you>@<domain> --agree-tos -n
 sudo certbot renew --dry-run
 ```
 
+The certificate for `diwakae.com`/`www.diwakae.com` already exists; the certbot command only
+confirms it and the dry run proves auto-renewal.
+
 ### Phase 7 — First-boot verification
 
-1. Flyway applied V1+V2+V3 and Hibernate `validate` passed (`journalctl -u diwakae`).
-2. `curl https://api.<domain>/actuator/health` returns `UP`.
-3. `curl https://api.<domain>/api/cities` returns 4 cities; `/api/genres` returns 7 genres.
+1. Flyway applied V1+V2+V3+V4 (including `event_images`) and Hibernate `validate` passed
+   (`journalctl -u diwakae`).
+2. `curl https://diwakae.com/actuator/health` returns `{"status":"UP"}`; `curl -i https://diwakae.com/actuator/env` returns 404 (only the exact health path is proxied).
+3. `curl https://diwakae.com/api/cities` returns 4 cities; `/api/genres` returns 7 genres.
 4. Register a VENUE (`POST /api/auth/register`), log in, create an event with
    `Authorization: Bearer <token>` and a `genreIds` array, then `GET /api/events` shows it.
-5. CORS: the frontend origin receives `Access-Control-Allow-Origin`; a disallowed origin does not.
-6. `sudo reboot` -> app and database return automatically; `systemctl is-enabled diwakae` is
+5. Same-origin edge: `https://diwakae.com/` serves the SPA and `/api/...` returns JSON, not `index.html`; no `Access-Control-Allow-Origin` header is involved.
+6. Media path and permissions: `/opt/diwakae/media` exists and is writable by `diwakae`. Upload an
+   image to the event created in step 4, then prove nginx can read the variant as its own user and
+   over HTTPS (replace `<id>`/`<uuid>` with the uploaded values, e.g. from `GET /api/events`,
+   which returns each event's `images`, or `ls /opt/diwakae/media/events/<id>/`):
+
+   ```bash
+   sudo -u www-data test -r /opt/diwakae/media/events/<id>/<uuid>-480.jpg && echo readable
+   curl -sI https://diwakae.com/media/events/<id>/<uuid>-480.jpg
+   ```
+
+   Expect `readable`, then HTTP `200` plus `Cache-Control: public, max-age=31536000, immutable`
+   and `X-Content-Type-Options: nosniff`. A 403 means `www-data` cannot traverse the directory or
+   cannot read the file (directory not `0755`, file still `0600`); fix ownership/modes per Phase 5
+   instead of loosening nginx.
+7. `sudo reboot` -> app and database return automatically; `systemctl is-enabled diwakae` is
    `enabled`.
-7. `ss -ltnp` shows 22/80/443 exposed; Tomcat listens on 127.0.0.1 only.
+8. `ss -ltnp` shows 22/80/443 exposed; Tomcat listens on 127.0.0.1 only.
 
 ### Phase 8 — Updates and rollback
 
@@ -347,16 +510,24 @@ ssh deploy@<ip> 'sudo cp /opt/diwakae/diwakae.jar /opt/diwakae/diwakae.jar.prev 
 ```
 
 - Rollback: copy `diwakae.jar.prev` back and restart (seconds of downtime; acceptable at MVP).
-- Always `pg_dump` before a release that contains a migration. Roll back code, never
-  `flyway clean`; fix forward with a new migration.
+- Always `pg_dump` (and archive `/opt/diwakae/media`) before a release that contains a migration.
+  Roll back code, never `flyway clean`; fix forward with a new migration.
 - Zero-downtime later: two instances + nginx upstream flip, or containerized blue/green.
 
 ### Phase 9 — Monitoring and operations
 
-- UptimeRobot/Better Stack HTTP check on `https://api.<domain>/actuator/health`, alerting to
-  email/phone.
-- `journalctl -u diwakae`; cap journald growth (`SystemMaxUse=500M` in `journald.conf`).
-- Disk-space and memory alerts; `unattended-upgrades` for OS patches.
+- UptimeRobot/Better Stack HTTP check on `https://diwakae.com/actuator/health` (the only public
+  non-`/api` **API** route), alerting to email/phone. `/media/` is public static media served by
+  nginx, not an API endpoint; it needs no uptime probe of its own, but the Phase 7 media check
+  covers it.
+- `journalctl -u diwakae`; cap journald growth (`SystemMaxUse=500M` in `journald.conf`). Alert on
+  `Could not delete event image files` — it marks a best-effort delete that left orphan files.
+- Disk-space and memory alerts; watch `df -h /opt`, `du -sh /opt/diwakae/media` (images only grow)
+  and `/var/backups/diwakae` (daily dumps plus media archives). `unattended-upgrades` for OS patches.
+- Orphan cleanup (rare): during disk checks, compare the `<uuid>` file prefixes under
+  `/opt/diwakae/media/events/<id>/` with the `event_images.object_key` rows and remove variants
+  whose key no longer has a row; files are never removed automatically after a failed best-effort
+  delete.
 - Dependency patches: Spring Boot 4.1.x, jjwt 0.12.x (Dependabot on the repository).
 - JWT secret rotation policy (rotation invalidates all outstanding tokens).
 
@@ -380,28 +551,42 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
 - Compose services: `api` (env file, `ports: 127.0.0.1:8080:8080`), `postgres:18` (named volume
   `pgdata`, healthcheck), reverse proxy with TLS (Caddy automatic TLS or nginx + certbot).
 - Override `server.address=0.0.0.0` inside the container.
-- Backups via `docker exec pg_dump` cron, or keep PostgreSQL native and containerize only the API.
+- Persist event media in a named volume mounted at `/opt/diwakae/media`, and mount the same volume
+  read-only into the proxy for `/media/`; otherwise images vanish when the API container is replaced.
+- Backups via `docker exec pg_dump` cron plus a media-volume archive, or keep PostgreSQL native and
+  containerize only the API.
 
 ## 5. Security and go-live checklist
 
 - [ ] `APP_JWT_SECRET` is a real random 48-byte value, never the committed placeholder; env file
       is `chmod 600`
 - [ ] `SPRING_PROFILES_ACTIVE=prod` set (otherwise H2 silently loses data on restart)
-- [ ] `flyway_schema_history` has 3 rows after first boot (V1 baseline, V2 seed, V3 email
-      normalization); confirm with
+- [ ] `flyway_schema_history` has 4 rows after first boot (V1 baseline, V2 seed, V3 email
+      normalization, V4 event images); confirm with
       `psql "$SPRING_DATASOURCE_URL" -c 'select version, success from flyway_schema_history;'`
 - [ ] PostgreSQL bound to localhost, dedicated least-privilege user, strong password
 - [ ] UFW on (22/80/443 only), fail2ban active, root/password SSH disabled
 - [ ] TLS everywhere with auto-renew (`certbot renew --dry-run` passes); HTTP -> HTTPS redirect
-- [ ] `CORS_ALLOWED_ORIGINS` set to the exact frontend origin over HTTPS; no wildcard
+- [ ] Frontend and API share one origin (`diwakae.com`); no `api.` DNS record; only the exact
+      `/actuator/health` **API** path is public (the rest of `/actuator` returns 404), while
+      `/media/` is public static media served by nginx and is not an API endpoint
 - [ ] Actuator exposes only `health`; H2 console disabled in prod
       (`application-prod.properties:8`); note `SecurityConfig` permits `/h2-console/**` if it were
       ever enabled — keep it disabled
-- [ ] nginx `limit_req` on `/api/auth/*` (brute force); request body size capped
+- [ ] nginx `limit_req` zone defined (`conf.d/diwakae-limits.conf`) and applied to `/api/auth/*`
+      (brute force); server body cap stays 1m with only the image-upload route at 13m
+- [ ] `/opt/diwakae/media` exists, is owned by `diwakae:diwakae`, and `/media/` is served from it
+      with immutable caching + `nosniff`; the service can write there under systemd
+      (`ReadWritePaths`)
+- [ ] Media permissions verified: directories `0755` (traversable), variant files `0644`, and
+      `www-data` can read a real variant (`sudo -u www-data test -r
+      /opt/diwakae/media/events/<id>/<uuid>-480.jpg`) and fetch it over HTTPS with 200
+- [ ] Best-effort file deletes understood: a failed filesystem delete is logged, the row is not
+      rolled back and the API still returns 204; orphaned variants need periodic cleanup
 - [ ] No stack traces leaked on 500s (generic handler exists; Spring defaults are safe)
-- [ ] Daily database dump + offsite copy + **restore tested**
-- [ ] Uptime monitor and disk alerts live
-- [ ] Smoke test: reboot recovery, register/login/create event
+- [ ] Daily database dump **and media archive** + offsite copy + **restore tested**
+- [ ] Uptime, disk and media-growth monitoring live
+- [ ] Smoke test: reboot recovery, register/login/create event (and upload an image when available)
 
 ## 6. Cost estimate (cloud.co.za)
 
@@ -417,17 +602,25 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
 ## 7. Current deployment strategies mapped to this app
 
 - **12-factor configuration**: already satisfied — prod config is injected via environment
-  variables (`SPRING_*`, `APP_JWT_SECRET`, `CORS_ALLOWED_ORIGINS`).
+  variables (`SPRING_*`, `APP_JWT_SECRET`, `APP_MEDIA_ROOT`; CORS is not part of prod because the
+  edge is same-origin).
 - **Immutable, versioned artifacts**: ship a JAR (or image) per release; never edit code on the
   server.
 - **Dev/prod parity**: H2 dev vs PostgreSQL prod is the weak spot; Flyway migrations close the
   schema gap and `validate` protects prod. The prod-parity test
   `ProductionProfileIntegrationTest` boots the real `prod` profile against a `postgres:18`
-  Testcontainers container and checks Flyway history (V1..V3), seeded cities/genres, actuator
-  health, the H2 console being off, role-protected event creation and CORS. It skips automatically
-  when Docker is unavailable (as on a plain dev workstation) and runs on the Docker-enabled GitHub
-  Actions runner via `.github/workflows/ci.yml`; `verifyBootJar` additionally fails the build if
-  the deployed JAR lacks the Flyway auto-configuration or migrations.
+  Testcontainers container and checks Flyway history (V1..V4), the event-image schema, seeded
+  cities/genres, actuator health, the H2 console being off, role-protected event creation and CORS.
+  It skips automatically when Docker is unavailable (as on a plain dev workstation) and runs on the
+  Docker-enabled GitHub Actions runner via `.github/workflows/ci.yml`; `verifyBootJar` additionally
+  fails the build if the deployed JAR lacks the Flyway auto-configuration or migrations.
+- **Local media storage**: event images are files on the VPS (`/opt/diwakae/media`), with only
+  metadata in PostgreSQL; nginx serves the variants directly and the directory is included in the
+  backup job. Variants are written `0644` into `0755` directories so the `www-data` nginx workers
+  can read them, and image deletion is DB-first with best-effort file cleanup (failures leave
+  logged orphans, never a rolled-back row). This is the simple MVP choice but ties media to one
+  host — move to object storage (e.g. S3-compatible) before running multiple app instances or
+  needing offsite durability.
 - **Reproducible builds and CI/CD**: the Gradle wrapper pins 9.7.1; GitHub Actions
   (`.github/workflows/ci.yml`) builds, tests (`check`, including `verifyBootJar`) and renders the
   docs on every push/PR to `master`. Deploy automation can be layered on the same workflow.
@@ -443,6 +636,20 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
 - cloud.co.za Linux VPS (specs, options, backups): <https://cloud.co.za/cloud-servers/>
 - Fly.io regions (`jnb`, managed-Postgres availability): <https://fly.io/docs/reference/regions/>
 - Spring Boot 4.1.1 documentation: <https://docs.spring.io/spring-boot/4.1.1/index.html>
+- Spring Boot 4.1.1, running behind a reverse proxy (`server.forward-headers-strategy`):
+  <https://docs.spring.io/spring-boot/4.1.1/how-to/webserver.html#howto.webserver.use-behind-a-proxy-server>
+- Spring Boot 4.1.1, actuator endpoints (exposure and security defaults):
+  <https://docs.spring.io/spring-boot/4.1.1/reference/actuator/endpoints.html>
+- Spring Boot 4.1.1, health endpoint API (`show-details` controls component detail):
+  <https://docs.spring.io/spring-boot/4.1.1/api/rest/actuator/health.html>
+- nginx `limit_req` (rate limiting): <https://nginx.org/en/docs/http/ngx_http_limit_req_module.html>
+- nginx `proxy` module (`proxy_pass`, `proxy_set_header`):
+  <https://nginx.org/en/docs/http/ngx_http_proxy_module.html>
+- nginx serving static content (`root`, `sendfile`, `autoindex`):
+  <https://docs.nginx.com/nginx/admin-guide/web-server/serving-static-content/>
+- metadata-extractor (EXIF orientation): <https://github.com/drewnoakes/metadata-extractor>
+- Certbot nginx plugin: <https://eff-certbot.readthedocs.io/en/stable/using.html#nginx>
+- Flyway: <https://documentation.red-gate.com/flyway>
 - The Twelve-Factor App: <https://12factor.net>
 
 ## 9. Decisions
@@ -452,6 +659,7 @@ Recommended defaults; confirm or change before executing.
 | Decision | Default | Alternatives |
 |---|---|---|
 | Hosting path | VPS + systemd + native PostgreSQL 18.6 (cloud.co.za LN1, Ubuntu 24.04) | VPS + Docker Compose; Fly.io `jnb`; hyperscaler SA region |
-| Pre-flight repo changes | Flyway V1 baseline + V2 seed + actuator + forward-headers + loopback bind | Actuator only with manual schema; one-time `ddl-auto=update` + manual seed |
-| Domain/TLS | `api.<yourdomain>` with Let's Encrypt; `CORS_ALLOWED_ORIGINS` set to the real frontend origin | Domain not yet registered; IP-only (unsuitable for real users) |
-| Database backups | Daily `pg_dump` cron + weekly offsite + tested restore | Acronis add-on; both |
+| Pre-flight repo changes | Flyway V1 baseline + V2 seed + V4 event images + actuator + forward-headers + loopback bind + multipart/media config | Actuator only with manual schema; one-time `ddl-auto=update` + manual seed |
+| Event-image storage | Local disk under `/opt/diwakae/media` (3 image positions, JPEG 480/960/1600 px variants, files `0644` / dirs `0755` for `www-data`); metadata in `event_images`; nginx serves `/media/` with immutable caching; delete is DB-first with best-effort file cleanup | S3-compatible object storage once there are multiple app instances or offsite durability is required |
+| Domain/TLS | Single `diwakae.com` (+ `www`) edge with Let's Encrypt: nginx serves the frontend and proxies `/api` same-origin; the API has no public hostname and needs no CORS; exact `/actuator/health` stays public for monitoring | IP-only (unsuitable for real users); separate `api.` hostname (rejected: API must not be public) |
+| Database backups | Daily `pg_dump` cron + media archive + weekly offsite + tested restore | Acronis add-on; both |

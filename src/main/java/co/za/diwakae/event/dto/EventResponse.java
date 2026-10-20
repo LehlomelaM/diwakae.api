@@ -14,5 +14,6 @@ public record EventResponse(
         String venueEmail,
         String venueName,
         List<EventGenreResponse> genres,
-        EventGenreResponse mainGenre) {
+        EventGenreResponse mainGenre,
+        List<EventImageResponse> images) {
 }

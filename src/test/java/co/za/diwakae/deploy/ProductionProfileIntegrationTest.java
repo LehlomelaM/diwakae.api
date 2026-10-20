@@ -38,9 +38,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Prod-parity integration test: boots the real {@code prod} profile against a throwaway
  * {@code postgres:18} container and proves the deployment wiring end to end — Flyway applies
- * V1..V3 before Hibernate {@code validate} runs, the migrated schema serves the seeded reference
- * data, actuator stays public, the H2 console is off, CORS honours the configured origin, and
- * role-protected event creation persists.
+ * V1..V4 before Hibernate {@code validate} runs, the migrated schema (including the event-image
+ * table) serves the seeded reference data, actuator stays public, the H2 console is off, CORS
+ * honours the configured origin, and role-protected event creation persists.
  *
  * <p>This is the test that would have caught the Boot 4 packaging bug where raw
  * {@code flyway-core} left Flyway auto-configuration inactive and prod failed on an empty schema.
@@ -92,14 +92,41 @@ class ProductionProfileIntegrationTest {
     }
 
     @Test
-    void flyway_hasAppliedAllThreeMigrations() {
+    void flyway_hasAppliedAllFourMigrations() {
         assertThat(flyway)
                 .as("Flyway auto-configuration must be active under the prod profile")
                 .isNotNull();
 
         Integer applied = jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM flyway_schema_history", Integer.class);
-        assertThat(applied).isEqualTo(3);
+        assertThat(applied).isEqualTo(4);
+    }
+
+    @Test
+    void eventImagesSchema_matchesTheMigration() {
+        Integer columns = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'event_images'
+                """, Integer.class);
+        assertThat(columns).isEqualTo(7);
+
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT conname FROM pg_constraint WHERE conrelid = 'event_images'::regclass
+                """, String.class))
+                .contains("uk_event_images_event_position", "ck_event_images_position");
+
+        Integer index = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM pg_indexes
+                WHERE schemaname = 'public' AND tablename = 'event_images'
+                  AND indexname = 'idx_event_images_event_id'
+                """, Integer.class);
+        assertThat(index).isEqualTo(1);
+
+        String deleteAction = jdbcTemplate.queryForObject("""
+                SELECT confdeltype::text FROM pg_constraint
+                WHERE conrelid = 'event_images'::regclass AND contype = 'f'
+                """, String.class);
+        assertThat(deleteAction).as("event_id FK must cascade deletes").isEqualTo("c");
     }
 
     @Test

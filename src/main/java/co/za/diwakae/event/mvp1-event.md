@@ -21,6 +21,7 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`.
 - `models/Event.java` — event database blueprint (`mvp1-specification.md:54`).
 - `repositories/EventRepository.java` — database interaction (`mvp1-specification.md:57`).
 - `services/EventService.java` — event business logic (`mvp1-specification.md:60`).
+- `image/` — event-image processing, variant storage and `/media/**` serving.
 
 ## `cities` table
 
@@ -42,6 +43,20 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`.
 - [ ] `city_id` — foreign key pointing to `cities.id`; replaces the earlier `location` requirement
       (`src/docs/API.md`).
 
+## `event_images` table
+
+(`mvp1-specification.md` — venue-owned event images)
+
+- [ ] `id` — primary key (identity).
+- [ ] `event_id` — foreign key pointing to `events.id`, `ON DELETE CASCADE`.
+- [ ] `object_key` — extension-less base key of the stored variants (`events/{eventId}/{uuid}`).
+- [ ] `position` — `SMALLINT`, 1..3, unique per event.
+- [ ] `width`, `height` — dimensions of the uploaded source image after EXIF orientation is applied.
+- [ ] `created_at` — timestamp.
+- [ ] An event has at most **3** images; a fourth upload for the owning venue returns `400`.
+      Authorization is checked first, so a `USER` gets `403` and an anonymous request gets `401`
+      before capacity is considered.
+
 ## Create event
 
 `POST /api/events` — a protected route: only a logged-in `VENUE` can create an event
@@ -56,6 +71,33 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`.
 - [ ] Success returns `200` with the created event (`src/docs/API.md`).
 - [ ] Missing/invalid token returns `401` (`src/docs/API.md`).
 - [ ] Not a `VENUE` returns `403` (`src/docs/API.md`).
+
+## Event images
+
+`POST /api/events/{eventId}/images` (multipart part `file`) and
+`DELETE /api/events/{eventId}/images/{imageId}` (`mvp1-specification.md` — venue actions).
+
+- [ ] Images are venue-owned: only the authenticated `VENUE` that owns the event may upload or
+      delete. A different venue gets `403`; an unknown event gets `404`.
+- [ ] Uploads accept `image/jpeg` or `image/png` only. The declared type is an allow-list check
+      (`415` otherwise) and the bytes are decoded as well; corrupt/undecodable images and images
+      over 40 megapixels return `400`, and files over 10MB return `413`.
+- [ ] The server applies EXIF orientation, flattens PNG transparency onto white, downscales with
+      high-quality interpolation and re-encodes progressive JPEG at quality ~0.8, stripping all
+      metadata.
+- [ ] Variant widths are 480 (`card`), 960 (`medium`) and 1600 (`large`). A target wider than the
+      source is skipped (never upscaled); a source narrower than 480 emits one `card` variant at
+      the source width. Every variant reports its actual width/height.
+- [ ] The first free position 1..3 is assigned (gaps left by deletes are reused). A pessimistic
+      write lock on the event row serializes concurrent uploads so the re-check and insert cannot
+      race; the unique `(event_id, position)` constraint remains the final database guard.
+- [ ] Deleting an image removes its row and every variant file. A venue replaces an image by
+      deleting it and uploading a new one; every upload is re-encoded from scratch.
+- [ ] Files are written atomically under `app.media.root` with UUID names only; the DB stores just
+      the base key.
+- [ ] URLs are relative: `${app.media.public-base-url}/${objectKey}-${width}.jpg`
+      (default `/media/...`). `GET /media/**` serves the local root in dev with a one-year
+      immutable cache header; nginx serves it in production.
 
 ## Genres
 
@@ -77,6 +119,9 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`.
 
 - [ ] Each event carries `id`, `title`, `description`, `eventDate`, `cityId`, `cityName`, `venueId`,
       `venueEmail`, `venueName` (`src/docs/API.md`). `venueName` is the venue's registered `name`.
+- [ ] Each event carries `images` (empty list when none): `id`, `position`, oriented source
+      `width`/`height` and `variants` (`size`, `url`, `width`, `height`). Variant URLs are relative
+      to the API host.
 
 ## Timestamps
 

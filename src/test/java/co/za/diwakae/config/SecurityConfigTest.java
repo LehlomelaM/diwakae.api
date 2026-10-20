@@ -18,10 +18,14 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.WebApplicationContext;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -77,6 +81,59 @@ class SecurityConfigTest {
     void getGenres_isReachableWithoutToken() throws Exception {
         mockMvc.perform(get("/api/genres"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void getMedia_isReachableWithoutToken() throws Exception {
+        mockMvc.perform(get(MediaProbeController.PATH))
+                .andExpect(status().isOk())
+                .andExpect(content().string("media-ok"));
+    }
+
+    @Test
+    void postEventImage_returns401WithoutToken() throws Exception {
+        mockMvc.perform(multipart("/api/events/1/images").file("file", "image".getBytes()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void deleteEventImage_returns401WithoutToken() throws Exception {
+        mockMvc.perform(delete("/api/events/1/images/2"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void postEventImage_returns403ForNonVenueToken() throws Exception {
+        mockMvc.perform(multipart("/api/events/1/images")
+                        .file("file", "image".getBytes())
+                        .header("Authorization", "Bearer " + token(Role.USER, "user@example.com")))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void deleteEventImage_returns403ForNonVenueToken() throws Exception {
+        mockMvc.perform(delete("/api/events/1/images/2")
+                        .header("Authorization", "Bearer " + token(Role.USER, "user@example.com")))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void postEventImage_reachesMvcForVenueToken() throws Exception {
+        // Security must let the venue through. The probe part has no JPEG/PNG content type, so the
+        // event controller answers 415; the important part is that it is not the security layer's
+        // empty-body 401/403.
+        mockMvc.perform(multipart("/api/events/1/images")
+                        .file("file", "image".getBytes())
+                        .contentType(org.springframework.http.MediaType.MULTIPART_FORM_DATA)
+                        .header("Authorization", "Bearer " + token(Role.VENUE, "venue@example.com")))
+                .andExpect(status().isUnsupportedMediaType());
+    }
+
+    @Test
+    void deleteEventImage_reachesMvcForVenueToken() throws Exception {
+        mockMvc.perform(delete("/api/events/1/images/2")
+                        .header("Authorization", "Bearer " + token(Role.VENUE, "venue@example.com")))
+                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -160,6 +217,18 @@ class SecurityConfigTest {
                 .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:54321"));
     }
 
+    @Test
+    void corsPreflight_allowsDeleteFromAllowedOrigin() throws Exception {
+        mockMvc.perform(options("/api/events/1/images/2")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "DELETE")
+                        .header("Access-Control-Request-Headers", "Authorization"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(header().string("Access-Control-Allow-Methods", containsString("DELETE")))
+                .andExpect(header().string("Access-Control-Allow-Headers", containsString("Authorization")));
+    }
+
     /**
      * Registers a test-only probe controller so method security can be asserted independently of
      * the endpoint annotations owned by other features. Nested {@code @TestConfiguration} is not
@@ -189,6 +258,31 @@ class SecurityConfigTest {
         @PreAuthorize("hasRole('USER')")
         String probe() {
             return "ok";
+        }
+    }
+
+    /**
+     * Test-only media handler proving {@code GET /media/**} is public. The real event-image
+     * feature serves this path with a resource handler (dev) or nginx (prod), so there is no
+     * production controller for this probe to collide with.
+     */
+    @TestConfiguration
+    static class MediaProbeConfiguration {
+
+        @Bean
+        MediaProbeController mediaProbeController() {
+            return new MediaProbeController();
+        }
+    }
+
+    @RestController
+    static class MediaProbeController {
+
+        static final String PATH = "/media/security-probe.txt";
+
+        @GetMapping(PATH)
+        String media() {
+            return "media-ok";
         }
     }
 }

@@ -6,6 +6,8 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.Fetch;
+import org.hibernate.annotations.FetchMode;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -51,4 +53,17 @@ public class Event {
     @OrderBy("position ASC")
     @Builder.Default
     private List<EventGenre> genres = new ArrayList<>();
+
+    /**
+     * Venue-uploaded images, ordered by their 1..3 display position.
+     *
+     * <p>{@link FetchMode#SUBSELECT} loads all image collections for the events in the current
+     * session with one query. That keeps the paginated feed free of both N+1 selects and a
+     * collection join that Hibernate would otherwise have to paginate in memory.</p>
+     */
+    @OneToMany(mappedBy = "event", cascade = CascadeType.ALL, orphanRemoval = true)
+    @OrderBy("position ASC")
+    @Fetch(FetchMode.SUBSELECT)
+    @Builder.Default
+    private List<EventImage> images = new ArrayList<>();
 }

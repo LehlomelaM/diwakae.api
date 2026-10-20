@@ -37,7 +37,14 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/events/filters").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/cities").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/genres").permitAll()
+                        // Event images are written by the app in dev and by nginx in prod; the
+                        // public media URL is not an API endpoint and needs no token.
+                        .requestMatchers(HttpMethod.GET, "/media/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/events").hasRole("VENUE")
+                        // Event ownership is enforced by diwakae-event; these rules only prove the
+                        // caller is a VENUE.
+                        .requestMatchers(HttpMethod.POST, "/api/events/*/images").hasRole("VENUE")
+                        .requestMatchers(HttpMethod.DELETE, "/api/events/*/images/*").hasRole("VENUE")
                         .requestMatchers("/h2-console/**").permitAll()
                         // Public liveness probe for nginx/uptime monitoring; only the health
                         // endpoint is exposed (management.endpoints.web.exposure.include).
@@ -89,7 +96,7 @@ public class SecurityConfig {
         if (!allowedOriginPatterns.isEmpty()) {
             configuration.setAllowedOriginPatterns(allowedOriginPatterns);
         }
-        configuration.setAllowedMethods(List.of("GET", "POST"));
+        configuration.setAllowedMethods(List.of("GET", "POST", "DELETE"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type"));
         // Origins are explicit allow-list entries, so we must not send credentials; never
         // combine allowCredentials(true) with a wildcard origin.

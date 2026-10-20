@@ -6,8 +6,14 @@ public final class ErrorMessages {
     public static final String INVALID_EMAIL_OR_PASSWORD = "Invalid email or password";
     public static final String INVALID_CREDENTIALS = "Invalid credentials";
     public static final String MALFORMED_REQUEST_BODY = "Malformed request body";
+    public static final String UPLOAD_TOO_LARGE = "Uploaded file exceeds the maximum allowed size";
+    public static final String UNSUPPORTED_MEDIA_TYPE = "Unsupported media type";
+    public static final String MISSING_REQUEST_PART = "Missing required request part";
+    public static final String MALFORMED_MULTIPART_REQUEST = "Malformed multipart request";
     public static final String INTERNAL_SERVER_ERROR = "Internal server error";
     public static final String NOT_FOUND = "Not found";
+    public static final String METHOD_NOT_ALLOWED = "Method not allowed";
+    public static final String NOT_ACCEPTABLE = "Not acceptable";
 
     private ErrorMessages() {
     }

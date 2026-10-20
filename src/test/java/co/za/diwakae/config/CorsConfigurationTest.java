@@ -49,4 +49,12 @@ class CorsConfigurationTest {
                 .containsExactly("http://localhost:*")
                 .doesNotContain("*");
     }
+
+    @Test
+    void allowedMethods_includeDeleteForEventImageRemoval() {
+        CorsConfiguration configuration =
+                configFor(List.of("http://localhost:5173"), List.of());
+
+        assertThat(configuration.getAllowedMethods()).containsExactly("GET", "POST", "DELETE");
+    }
 }

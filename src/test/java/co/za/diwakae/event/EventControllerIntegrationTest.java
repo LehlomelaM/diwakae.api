@@ -3,6 +3,7 @@ package co.za.diwakae.event;
 import co.za.diwakae.auth.JwtService;
 import co.za.diwakae.city.City;
 import co.za.diwakae.city.CityRepository;
+import co.za.diwakae.event.image.ImageStorage;
 import co.za.diwakae.genre.Genre;
 import co.za.diwakae.genre.GenreRepository;
 import co.za.diwakae.user.Role;
@@ -12,25 +13,48 @@ import co.za.diwakae.user.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.restdocs.RestDocumentationContextProvider;
 import org.springframework.restdocs.RestDocumentationExtension;
 import org.springframework.restdocs.payload.FieldDescriptor;
+import org.springframework.restdocs.payload.JsonFieldType;
 import org.springframework.restdocs.request.ParameterDescriptor;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.server.ResponseStatusException;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Stream;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.document;
 import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.documentationConfiguration;
 import static org.springframework.restdocs.payload.PayloadDocumentation.fieldWithPath;
@@ -38,10 +62,16 @@ import static org.springframework.restdocs.payload.PayloadDocumentation.relaxedR
 import static org.springframework.restdocs.payload.PayloadDocumentation.requestFields;
 import static org.springframework.restdocs.payload.PayloadDocumentation.responseFields;
 import static org.springframework.restdocs.request.RequestDocumentation.parameterWithName;
+import static org.springframework.restdocs.request.RequestDocumentation.pathParameters;
+import static org.springframework.restdocs.request.RequestDocumentation.partWithName;
 import static org.springframework.restdocs.request.RequestDocumentation.queryParameters;
+import static org.springframework.restdocs.request.RequestDocumentation.requestParts;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -82,10 +112,32 @@ class EventControllerIntegrationTest {
             fieldWithPath("content[].mainGenre.genreId").description("Main genre identifier").optional(),
             fieldWithPath("content[].mainGenre.genreName").description("Main genre name").optional(),
             fieldWithPath("content[].mainGenre.position").description("Always 1").optional(),
+            fieldWithPath("content[].images").description("Venue-owned event images, ordered by position (empty when none)"),
+            fieldWithPath("content[].images[].id").description("Auto-increment event-image identifier").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("content[].images[].position").description("Display position 1..3").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("content[].images[].width").description("Source image width after EXIF orientation").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("content[].images[].height").description("Source image height after EXIF orientation").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("content[].images[].variants").description("Encoded JPEG variants").optional().type(JsonFieldType.ARRAY),
+            fieldWithPath("content[].images[].variants[].size").description("Variant label").optional().type(JsonFieldType.STRING),
+            fieldWithPath("content[].images[].variants[].url").description("Relative variant URL").optional().type(JsonFieldType.STRING),
+            fieldWithPath("content[].images[].variants[].width").description("Actual variant width").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("content[].images[].variants[].height").description("Actual variant height").optional().type(JsonFieldType.NUMBER),
             fieldWithPath("totalElements").description("Total number of events matching the filter"),
             fieldWithPath("totalPages").description("Total number of pages in the filtered set"),
             fieldWithPath("number").description("Current zero-based page number"),
             fieldWithPath("size").description("Page size")
+    };
+
+    private static final FieldDescriptor[] EVENT_IMAGE_RESPONSE = new FieldDescriptor[] {
+            fieldWithPath("id").description("Auto-increment event-image identifier"),
+            fieldWithPath("position").description("Display position 1..3; unique per event"),
+            fieldWithPath("width").description("Width of the uploaded source image after EXIF orientation, before resizing"),
+            fieldWithPath("height").description("Height of the uploaded source image after EXIF orientation, before resizing"),
+            fieldWithPath("variants").description("Encoded JPEG variants, ordered card/medium/large"),
+            fieldWithPath("variants[].size").description("Variant label: `card` (480), `medium` (960) or `large` (1600); a narrow source gets one `card` fallback"),
+            fieldWithPath("variants[].url").description("Relative URL of the JPEG variant under the public media base"),
+            fieldWithPath("variants[].width").description("Actual width of this variant in pixels"),
+            fieldWithPath("variants[].height").description("Actual height of this variant in pixels")
     };
 
     private static final ParameterDescriptor[] FEED_QUERY_PARAMETERS = new ParameterDescriptor[] {
@@ -95,6 +147,15 @@ class EventControllerIntegrationTest {
             parameterWithName("genreId").description("Optional `Long` genre identifier; when present only events carrying that genre are returned").optional(),
             parameterWithName("upcoming").description("When `true` (the default) only events on or after the current instant are returned; set `false` to include past events").optional()
     };
+
+    @TempDir
+    static Path MEDIA_ROOT;
+
+    @DynamicPropertySource
+    static void mediaProperties(DynamicPropertyRegistry registry) {
+        registry.add("app.media.root", () -> MEDIA_ROOT.toString());
+        registry.add("app.media.public-base-url", () -> "/media");
+    }
 
     @Autowired
     private WebApplicationContext context;
@@ -109,6 +170,9 @@ class EventControllerIntegrationTest {
     private EventRepository eventRepository;
 
     @Autowired
+    private EventImageRepository eventImageRepository;
+
+    @Autowired
     private CityRepository cityRepository;
 
     @Autowired
@@ -116,6 +180,9 @@ class EventControllerIntegrationTest {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @MockitoSpyBean
+    private ImageStorage imageStorage;
 
     private MockMvc mockMvc;
 
@@ -129,7 +196,9 @@ class EventControllerIntegrationTest {
 
     @BeforeEach
     void setUp(RestDocumentationContextProvider restDocumentation) {
+        eventImageRepository.deleteAll();
         eventRepository.deleteAll();
+        clearMediaRoot();
         cityRepository.deleteAll();
         userRepository.deleteAll();
         genreRepository.deleteAll();
@@ -196,6 +265,62 @@ class EventControllerIntegrationTest {
                     .build());
         }
         return event;
+    }
+
+    private static void clearMediaRoot() {
+        if (MEDIA_ROOT == null || !Files.exists(MEDIA_ROOT)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(MEDIA_ROOT)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ex) {
+                    throw new java.io.UncheckedIOException(ex);
+                }
+            });
+        } catch (IOException ex) {
+            throw new java.io.UncheckedIOException(ex);
+        }
+    }
+
+    private static long storedVariantCount() throws IOException {
+        if (!Files.exists(MEDIA_ROOT)) {
+            return 0;
+        }
+        try (Stream<Path> paths = Files.walk(MEDIA_ROOT)) {
+            return paths.filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().endsWith(".jpg"))
+                    .count();
+        }
+    }
+
+    private static byte[] jpegImage(int width, int height) throws IOException {
+        return image(width, height, "jpg", BufferedImage.TYPE_INT_RGB);
+    }
+
+    private static byte[] pngImage(int width, int height) throws IOException {
+        return image(width, height, "png", BufferedImage.TYPE_INT_ARGB);
+    }
+
+    private static byte[] image(int width, int height, String format, int type) throws IOException {
+        BufferedImage buffered = new BufferedImage(width, height, type);
+        Graphics2D graphics = buffered.createGraphics();
+        try {
+            graphics.setColor(new Color(30, 120, 200, 180));
+            graphics.fillRect(0, 0, width, height);
+            graphics.setColor(Color.WHITE);
+            graphics.fillOval(0, 0, width, height);
+        } finally {
+            graphics.dispose();
+        }
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ImageIO.write(buffered, format, output);
+        return output.toByteArray();
+    }
+
+    private MockMultipartFile imagePart(byte[] bytes, String contentType) {
+        return new MockMultipartFile("file", "upload.bin", contentType, bytes);
     }
 
     @Test
@@ -386,7 +511,17 @@ class EventControllerIntegrationTest {
                                 fieldWithPath("mainGenre").description("Convenience copy of the position-1 genre; always present because every event has at least one genre"),
                                 fieldWithPath("mainGenre.genreId").description("Main genre identifier"),
                                 fieldWithPath("mainGenre.genreName").description("Main genre name"),
-                                fieldWithPath("mainGenre.position").description("Always 1"))));
+                                fieldWithPath("mainGenre.position").description("Always 1"),
+                                fieldWithPath("images").description("Venue-owned event images; empty on creation"),
+                                fieldWithPath("images[].id").description("Auto-increment event-image identifier").optional().type(JsonFieldType.NUMBER),
+                                fieldWithPath("images[].position").description("Display position 1..3").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("images[].width").description("Source image width after EXIF orientation").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("images[].height").description("Source image height after EXIF orientation").optional().type(JsonFieldType.NUMBER),
+                                fieldWithPath("images[].variants").description("Encoded JPEG variants").optional().type(JsonFieldType.ARRAY),
+                                fieldWithPath("images[].variants[].size").description("Variant label").optional().type(JsonFieldType.STRING),
+                                fieldWithPath("images[].variants[].url").description("Relative variant URL").optional().type(JsonFieldType.STRING),
+                                fieldWithPath("images[].variants[].width").description("Actual variant width").optional().type(JsonFieldType.NUMBER),
+                                fieldWithPath("images[].variants[].height").description("Actual variant height").optional().type(JsonFieldType.NUMBER))));
     }
 
     @Test
@@ -424,6 +559,298 @@ class EventControllerIntegrationTest {
                         .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"" + utcDate + "\",\"genreIds\":[" + amapiano.getId() + "]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.eventDate").value(iso(sastDate)));
+    }
+
+    @Test
+    void uploadImage_happyPathStoresJpegVariantsAndReturnsTheImage() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        byte[] jpeg = jpegImage(2000, 1000);
+
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpeg, MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").isNumber())
+                .andExpect(jsonPath("$.position").value(1))
+                .andExpect(jsonPath("$.width").value(2000))
+                .andExpect(jsonPath("$.height").value(1000))
+                .andExpect(jsonPath("$.variants.length()").value(3))
+                .andExpect(jsonPath("$.variants[0].size").value("card"))
+                .andExpect(jsonPath("$.variants[0].width").value(480))
+                .andExpect(jsonPath("$.variants[0].height").value(240))
+                .andExpect(jsonPath("$.variants[0].url").value(matchesPattern("/media/events/\\d+/[0-9a-f-]{36}-480\\.jpg")))
+                .andExpect(jsonPath("$.variants[1].size").value("medium"))
+                .andExpect(jsonPath("$.variants[1].width").value(960))
+                .andExpect(jsonPath("$.variants[1].height").value(480))
+                .andExpect(jsonPath("$.variants[2].size").value("large"))
+                .andExpect(jsonPath("$.variants[2].width").value(1600))
+                .andExpect(jsonPath("$.variants[2].height").value(800))
+                .andDo(document("events-images-upload",
+                        pathParameters(parameterWithName("eventId").description("Identifier of the event the image belongs to")),
+                        requestParts(partWithName("file").description("JPEG or PNG image, at most 10MB and 40 megapixels")),
+                        responseFields(EVENT_IMAGE_RESPONSE)));
+
+        List<EventImage> stored = eventImageRepository.findAll();
+        assertThat(stored).hasSize(1);
+        EventImage image = stored.get(0);
+        assertThat(image.getPosition()).isEqualTo((short) 1);
+        assertThat(image.getWidth()).isEqualTo(2000);
+        assertThat(image.getHeight()).isEqualTo(1000);
+        assertThat(image.getObjectKey()).matches("events/\\d+/[0-9a-f-]{36}");
+
+        for (int width : List.of(480, 960, 1600)) {
+            Path variant = MEDIA_ROOT.resolve(image.getObjectKey() + "-" + width + ".jpg");
+            assertThat(variant).exists();
+            assertThat(variant.getFileName().toString()).matches("[0-9a-f-]{36}-" + width + "\\.jpg");
+            byte[] bytes = Files.readAllBytes(variant);
+            assertThat(bytes[0] & 0xFF).isEqualTo(0xFF);
+            assertThat(bytes[1] & 0xFF).isEqualTo(0xD8);
+            BufferedImage decoded = ImageIO.read(variant.toFile());
+            assertThat(decoded).isNotNull();
+            assertThat(decoded.getWidth()).isEqualTo(width);
+        }
+    }
+
+    @Test
+    void uploadImage_rejectsAFourthImageAndKeepsThreeRows() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+        byte[] jpeg = jpegImage(600, 400);
+
+        for (int i = 0; i < 3; i++) {
+            mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                            .file(imagePart(jpeg, MediaType.IMAGE_JPEG_VALUE))
+                            .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                    .andExpect(status().isOk());
+        }
+        long filesBeforeFourthUpload = storedVariantCount();
+
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpeg, MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("at most 3 images")));
+
+        assertThat(eventImageRepository.count()).isEqualTo(3);
+        assertThat(storedVariantCount()).isEqualTo(filesBeforeFourthUpload);
+    }
+
+    @Test
+    void uploadImage_returns403ForAnotherVenue() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+        User otherVenue = userRepository.save(User.builder()
+                .email("other@example.com")
+                .name("Other Venue")
+                .passwordHash(passwordEncoder.encode("secret123"))
+                .role(Role.VENUE)
+                .createdAt(Instant.now())
+                .build());
+        String otherToken = token(Role.VENUE, otherVenue.getEmail(), otherVenue.getId());
+
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(600, 400), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(otherToken)))
+                .andExpect(status().isForbidden());
+
+        assertThat(eventImageRepository.count()).isZero();
+    }
+
+    @Test
+    void uploadImage_returns403ForUserRole() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(600, 400), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(userToken)))
+                .andExpect(status().isForbidden());
+
+        assertThat(eventImageRepository.count()).isZero();
+    }
+
+    @Test
+    void uploadImage_returns401WithoutAToken() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(600, 400), MediaType.IMAGE_JPEG_VALUE)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void uploadImage_returns404ForUnknownEvent() throws Exception {
+        mockMvc.perform(multipart("/api/events/{eventId}/images", 999999L)
+                        .file(imagePart(jpegImage(600, 400), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void uploadImage_returns415ForUnsupportedDeclaredType() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(600, 400), MediaType.IMAGE_GIF_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isUnsupportedMediaType());
+
+        assertThat(eventImageRepository.count()).isZero();
+    }
+
+    @Test
+    void uploadImage_returns415ForADecodableButUnsupportedFormat() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(image(100, 100, "gif", BufferedImage.TYPE_INT_RGB), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isUnsupportedMediaType());
+
+        assertThat(eventImageRepository.count()).isZero();
+    }
+
+    @Test
+    void uploadImage_returns400ForCorruptBytes() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart("this is not an image".getBytes(), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isBadRequest());
+
+        assertThat(eventImageRepository.count()).isZero();
+    }
+
+    @Test
+    void uploadImage_acceptsPngAndReturnsAFlattenedJpegVariant() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(pngImage(300, 200), MediaType.IMAGE_PNG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.width").value(300))
+                .andExpect(jsonPath("$.height").value(200))
+                .andExpect(jsonPath("$.variants.length()").value(1))
+                .andExpect(jsonPath("$.variants[0].size").value("card"))
+                .andExpect(jsonPath("$.variants[0].width").value(300))
+                .andExpect(jsonPath("$.variants[0].height").value(200));
+
+        EventImage image = eventImageRepository.findAll().get(0);
+        Path variant = MEDIA_ROOT.resolve(image.getObjectKey() + "-300.jpg");
+        assertThat(variant).exists();
+        BufferedImage decoded = ImageIO.read(variant.toFile());
+        assertThat(decoded.getWidth()).isEqualTo(300);
+        assertThat(decoded.getHeight()).isEqualTo(200);
+    }
+
+    @Test
+    void mediaPathServesStoredVariantsWithAnImmutableCacheHeader() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk());
+        EventImage image = eventImageRepository.findAll().get(0);
+
+        mockMvc.perform(get("/media/" + image.getObjectKey() + "-480.jpg"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", containsString("public")))
+                .andExpect(header().string("Cache-Control", containsString("max-age=31536000")))
+                .andExpect(header().string("Cache-Control", containsString("immutable")));
+    }
+
+    @Test
+    void deleteImage_removesTheRowAndEveryVariantFile() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk());
+
+        EventImage image = eventImageRepository.findAll().get(0);
+        List<Path> files = List.of(
+                MEDIA_ROOT.resolve(image.getObjectKey() + "-480.jpg"),
+                MEDIA_ROOT.resolve(image.getObjectKey() + "-960.jpg"));
+        assertThat(files).allMatch(Files::exists);
+
+        mockMvc.perform(delete("/api/events/{eventId}/images/{imageId}", saved.getId(), image.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isNoContent())
+                .andDo(document("events-images-delete",
+                        pathParameters(
+                                parameterWithName("eventId").description("Identifier of the event"),
+                                parameterWithName("imageId").description("Identifier of the image to delete"))));
+
+        assertThat(eventImageRepository.count()).isZero();
+        assertThat(files).noneMatch(Files::exists);
+    }
+
+    @Test
+    void deleteImage_succeedsAndKeepsTheRowDeletedWhenFileDeletionFails() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk());
+        EventImage image = eventImageRepository.findAll().get(0);
+
+        doThrow(new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "disk unavailable"))
+                .when(imageStorage).deleteAll(anyString());
+
+        mockMvc.perform(delete("/api/events/{eventId}/images/{imageId}", saved.getId(), image.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isNoContent());
+
+        assertThat(eventImageRepository.count()).isZero();
+    }
+
+    @Test
+    void deleteImage_returns403WhenTheCallerDoesNotOwnTheEvent() throws Exception {
+        Event saved = eventRepository.save(event("Image Event", at(1)));
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk());
+        EventImage image = eventImageRepository.findAll().get(0);
+
+        User otherVenue = userRepository.save(User.builder()
+                .email("other@example.com")
+                .name("Other Venue")
+                .passwordHash(passwordEncoder.encode("secret123"))
+                .role(Role.VENUE)
+                .createdAt(Instant.now())
+                .build());
+        String otherToken = token(Role.VENUE, otherVenue.getEmail(), otherVenue.getId());
+
+        mockMvc.perform(delete("/api/events/{eventId}/images/{imageId}", saved.getId(), image.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(otherToken)))
+                .andExpect(status().isForbidden());
+
+        assertThat(eventImageRepository.count()).isEqualTo(1);
+    }
+
+    @Test
+    void getEvents_includesImagesWithRelativeUrlsAndDimensions() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/events?page=0&size=10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].images.length()").value(1))
+                .andExpect(jsonPath("$.content[0].images[0].position").value(1))
+                .andExpect(jsonPath("$.content[0].images[0].width").value(1000))
+                .andExpect(jsonPath("$.content[0].images[0].height").value(500))
+                .andExpect(jsonPath("$.content[0].images[0].variants.length()").value(2))
+                .andExpect(jsonPath("$.content[0].images[0].variants[0].size").value("card"))
+                .andExpect(jsonPath("$.content[0].images[0].variants[0].width").value(480))
+                .andExpect(jsonPath("$.content[0].images[0].variants[0].height").value(240))
+                .andExpect(jsonPath("$.content[0].images[0].variants[0].url").value(matchesPattern("/media/events/\\d+/[0-9a-f-]{36}-480\\.jpg")))
+                .andExpect(jsonPath("$.content[0].images[0].variants[1].size").value("medium"))
+                .andExpect(jsonPath("$.content[0].images[0].variants[1].width").value(960))
+                .andExpect(jsonPath("$.content[0].images[0].variants[1].height").value(480))
+                .andExpect(jsonPath("$.content[0].images[0].variants[1].url").value(matchesPattern("/media/events/\\d+/[0-9a-f-]{36}-960\\.jpg")));
     }
 
     @Test

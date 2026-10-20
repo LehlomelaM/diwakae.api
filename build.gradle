@@ -37,6 +37,9 @@ dependencies {
 	// Boot 4 moved Flyway auto-configuration into the spring-boot-flyway module, pulled in by this
 	// starter. Raw org.flywaydb:flyway-core alone never activates FlywayAutoConfiguration.
 	implementation 'org.springframework.boot:spring-boot-starter-flyway'
+	// Reads EXIF orientation (and other metadata) from uploaded event images before generating
+	// the 480/960/1600 px JPEG variants. Current stable on Maven Central.
+	implementation 'com.drewnoakes:metadata-extractor:2.21.0'
 	implementation 'io.jsonwebtoken:jjwt-api:0.12.6'
 
 	runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.12.6'
@@ -114,6 +117,7 @@ tasks.register('verifyBootJar') {
 			'BOOT-INF/classes/db/migration/V1__baseline.sql',
 			'BOOT-INF/classes/db/migration/V2__seed_reference_data.sql',
 			'BOOT-INF/classes/db/migration/V3__normalize_user_emails.sql',
+			'BOOT-INF/classes/db/migration/V4__event_images.sql',
 		]
 		def missing = []
 		if (!entries.any { it ==~ /BOOT-INF\/lib\/spring-boot-flyway-.*\.jar/ }) {
@@ -131,7 +135,7 @@ tasks.register('verifyBootJar') {
 					'Flyway auto-configuration ships in spring-boot-flyway (spring-boot-starter-flyway); ' +
 					'migrations live in src/main/resources/db/migration.')
 		}
-		logger.lifecycle("verifyBootJar: ${archiveFile.get().asFile.name} contains spring-boot-flyway and V1-V3 migrations")
+		logger.lifecycle("verifyBootJar: ${archiveFile.get().asFile.name} contains spring-boot-flyway and V1-V4 migrations")
 	}
 }
 
