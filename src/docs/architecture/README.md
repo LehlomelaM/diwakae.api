@@ -445,7 +445,7 @@ items. Reported, not fixed.
   pagination size is unbounded (`suggestion.md:33-34`), that the principal is fragile/re-queried
   (`suggestion.md:25-27`), and that there is no generic 500 handler (`suggestion.md:44-47`). All
   of these are now implemented: `SecurityConfig.corsConfigurationSource`,
-  `EventFilter.upcomingPredicate` + `upcoming=true` default, `EventService.MAX_PAGE_SIZE = 50`,
+  `EventFilter.upcomingPredicate` + `upcoming=true` default, `EventService.MAX_PAGE_SIZE = 100` (sizes outside `1..100` are rejected with `400`, not clamped),
   the `AuthenticatedUser` typed principal via `@AuthenticationPrincipal`, and
   `GlobalExceptionHandler.handleUnhandled`.
 - **Frontend `README.md` says "React 18"** (`diwakae.ui/README.md:9`) but the installed and
