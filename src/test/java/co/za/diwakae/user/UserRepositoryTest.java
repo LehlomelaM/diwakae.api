@@ -1,5 +1,7 @@
 package co.za.diwakae.user;
 
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -17,6 +19,9 @@ class UserRepositoryTest {
 
     @Autowired
     private UserRepository userRepository;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     private User user(String email) {
         return User.builder()
@@ -52,6 +57,28 @@ class UserRepositoryTest {
         assertThat(saved.getId()).isNotNull();
         assertThat(saved.getName()).isNull();
         assertThat(saved.getRole()).isEqualTo(Role.USER);
+    }
+
+    @Test
+    void save_persistsFreshUserAsUnverified() {
+        User saved = userRepository.saveAndFlush(user("repo-unverified@example.com"));
+
+        assertThat(saved.getVerifiedAt()).isNull();
+        assertThat(saved.isVerified()).isFalse();
+    }
+
+    @Test
+    void save_persistsVerifiedAtAndReadsItBack() {
+        Instant verifiedAt = Instant.parse("2026-10-30T08:15:30Z");
+        User pending = user("repo-verified@example.com");
+        pending.markVerified(verifiedAt);
+
+        userRepository.saveAndFlush(pending);
+        entityManager.clear();
+
+        User reloaded = userRepository.findByEmail("repo-verified@example.com").orElseThrow();
+        assertThat(reloaded.getVerifiedAt()).isEqualTo(verifiedAt);
+        assertThat(reloaded.isVerified()).isTrue();
     }
 
     @Test
