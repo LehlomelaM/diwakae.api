@@ -4,6 +4,7 @@ import co.za.diwakae.auth.JwtService;
 import co.za.diwakae.city.City;
 import co.za.diwakae.city.CityRepository;
 import co.za.diwakae.event.image.ImageStorage;
+import co.za.diwakae.event.image.MediaStorageException;
 import co.za.diwakae.genre.Genre;
 import co.za.diwakae.genre.GenreRepository;
 import co.za.diwakae.user.Role;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.restdocs.RestDocumentationContextProvider;
@@ -32,7 +32,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
-import org.springframework.web.server.ResponseStatusException;
 
 import javax.imageio.ImageIO;
 import java.awt.Color;
@@ -70,6 +69,7 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -93,6 +93,38 @@ class EventControllerIntegrationTest {
             fieldWithPath("message").description("Human-readable detail; validation errors join each field as `field: message`")
     };
 
+    /** Field descriptors for a single event response (detail, patch and my-events content). */
+    private static final FieldDescriptor[] EVENT_RESPONSE_FIELDS = new FieldDescriptor[] {
+            fieldWithPath("id").description("Auto-increment event identifier"),
+            fieldWithPath("title").description("Event title"),
+            fieldWithPath("description").description("Event description (may be null)").optional(),
+            fieldWithPath("eventDate").description("Event date normalized to SAST `+02:00`"),
+            fieldWithPath("cityId").description("Identifier of the event city"),
+            fieldWithPath("cityName").description("Name of the event city"),
+            fieldWithPath("venueId").description("Identifier of the owning venue account"),
+            fieldWithPath("venueEmail").description("Email of the owning venue"),
+            fieldWithPath("venueName").description("Public venue name: the venue profile's name when available, otherwise the account name"),
+            fieldWithPath("venueImageUrl").description("Relative URL of the venue profile's first image in card width; null when the venue has no image").optional(),
+            fieldWithPath("genres").description("Ordered genres; position 1 is the main genre by convention"),
+            fieldWithPath("genres[].genreId").description("Genre identifier"),
+            fieldWithPath("genres[].genreName").description("Genre name"),
+            fieldWithPath("genres[].position").description("Display position; 1 is the main genre"),
+            fieldWithPath("mainGenre").description("The position-1 genre; always present because every event has at least one genre"),
+            fieldWithPath("mainGenre.genreId").description("Main genre identifier"),
+            fieldWithPath("mainGenre.genreName").description("Main genre name"),
+            fieldWithPath("mainGenre.position").description("Always 1"),
+            fieldWithPath("images").description("Venue-owned event images ordered by position (empty when none)"),
+            fieldWithPath("images[].id").description("Auto-increment event-image identifier").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("images[].position").description("Display position 1..3").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("images[].width").description("Source image width after EXIF orientation").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("images[].height").description("Source image height after EXIF orientation").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("images[].variants").description("Encoded JPEG variants").optional().type(JsonFieldType.ARRAY),
+            fieldWithPath("images[].variants[].size").description("Variant label").optional().type(JsonFieldType.STRING),
+            fieldWithPath("images[].variants[].url").description("Relative variant URL").optional().type(JsonFieldType.STRING),
+            fieldWithPath("images[].variants[].width").description("Actual variant width").optional().type(JsonFieldType.NUMBER),
+            fieldWithPath("images[].variants[].height").description("Actual variant height").optional().type(JsonFieldType.NUMBER)
+    };
+
     /** Field descriptors shared by every paginated feed response. */
     private static final FieldDescriptor[] EVENT_LIST_RESPONSE = new FieldDescriptor[] {
             fieldWithPath("content[].id").description("Auto-increment event identifier"),
@@ -103,7 +135,8 @@ class EventControllerIntegrationTest {
             fieldWithPath("content[].cityName").description("Name of the event city"),
             fieldWithPath("content[].venueId").description("Identifier of the owning venue"),
             fieldWithPath("content[].venueEmail").description("Email of the owning venue"),
-            fieldWithPath("content[].venueName").description("Display name of the owning venue (may be null)"),
+            fieldWithPath("content[].venueName").description("Public venue name: the venue profile's name when available, otherwise the account name"),
+            fieldWithPath("content[].venueImageUrl").description("Relative URL of the venue profile's first image in card width; null when the venue has no image").optional(),
             fieldWithPath("content[].genres").description("Ordered genres; position 1 is the main genre by convention"),
             fieldWithPath("content[].genres[].genreId").description("Genre identifier"),
             fieldWithPath("content[].genres[].genreName").description("Genre name"),
@@ -142,7 +175,7 @@ class EventControllerIntegrationTest {
 
     private static final ParameterDescriptor[] FEED_QUERY_PARAMETERS = new ParameterDescriptor[] {
             parameterWithName("page").description("Zero-based page number (default 0)").optional(),
-            parameterWithName("size").description("Events per page (default 10, capped at 50)").optional(),
+            parameterWithName("size").description("Events per page (default 10, must be between 1 and 100)").optional(),
             parameterWithName("cityId").description("Optional `Long` city identifier; when present only events in that city are returned").optional(),
             parameterWithName("genreId").description("Optional `Long` genre identifier; when present only events carrying that genre are returned").optional(),
             parameterWithName("upcoming").description("When `true` (the default) only events on or after the current instant are returned; set `false` to include past events").optional()
@@ -503,7 +536,8 @@ class EventControllerIntegrationTest {
                                 fieldWithPath("cityName").description("Name of the event city"),
                                 fieldWithPath("venueId").description("Identifier of the owning venue"),
                                 fieldWithPath("venueEmail").description("Email of the owning venue"),
-                                fieldWithPath("venueName").description("Display name of the owning venue (may be null)"),
+                                fieldWithPath("venueName").description("Public venue name: the venue profile's name when available, otherwise the account name"),
+                                fieldWithPath("venueImageUrl").description("Relative URL of the venue profile's first image in card width; null when the venue has no image").optional(),
                                 fieldWithPath("genres").description("Ordered genres; position 1 is the main genre by convention"),
                                 fieldWithPath("genres[].genreId").description("Genre identifier"),
                                 fieldWithPath("genres[].genreName").description("Genre name"),
@@ -613,7 +647,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void uploadImage_rejectsAFourthImageAndKeepsThreeRows() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
         byte[] jpeg = jpegImage(600, 400);
 
         for (int i = 0; i < 3; i++) {
@@ -636,7 +670,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void uploadImage_returns403ForAnotherVenue() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
         User otherVenue = userRepository.save(User.builder()
                 .email("other@example.com")
                 .name("Other Venue")
@@ -656,7 +690,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void uploadImage_returns403ForUserRole() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
 
         mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
                         .file(imagePart(jpegImage(600, 400), MediaType.IMAGE_JPEG_VALUE))
@@ -668,7 +702,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void uploadImage_returns401WithoutAToken() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
 
         mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
                         .file(imagePart(jpegImage(600, 400), MediaType.IMAGE_JPEG_VALUE)))
@@ -685,7 +719,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void uploadImage_returns415ForUnsupportedDeclaredType() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
 
         mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
                         .file(imagePart(jpegImage(600, 400), MediaType.IMAGE_GIF_VALUE))
@@ -697,7 +731,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void uploadImage_returns415ForADecodableButUnsupportedFormat() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
 
         mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
                         .file(imagePart(image(100, 100, "gif", BufferedImage.TYPE_INT_RGB), MediaType.IMAGE_JPEG_VALUE))
@@ -709,7 +743,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void uploadImage_returns400ForCorruptBytes() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
 
         mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
                         .file(imagePart("this is not an image".getBytes(), MediaType.IMAGE_JPEG_VALUE))
@@ -721,7 +755,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void uploadImage_acceptsPngAndReturnsAFlattenedJpegVariant() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
 
         mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
                         .file(imagePart(pngImage(300, 200), MediaType.IMAGE_PNG_VALUE))
@@ -744,7 +778,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void mediaPathServesStoredVariantsWithAnImmutableCacheHeader() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
         mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
                         .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
@@ -760,7 +794,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void deleteImage_removesTheRowAndEveryVariantFile() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
         mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
                         .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
@@ -786,14 +820,14 @@ class EventControllerIntegrationTest {
 
     @Test
     void deleteImage_succeedsAndKeepsTheRowDeletedWhenFileDeletionFails() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
         mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
                         .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
                 .andExpect(status().isOk());
         EventImage image = eventImageRepository.findAll().get(0);
 
-        doThrow(new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "disk unavailable"))
+        doThrow(new MediaStorageException("disk unavailable", new IOException("boom")))
                 .when(imageStorage).deleteAll(anyString());
 
         mockMvc.perform(delete("/api/events/{eventId}/images/{imageId}", saved.getId(), image.getId())
@@ -805,7 +839,7 @@ class EventControllerIntegrationTest {
 
     @Test
     void deleteImage_returns403WhenTheCallerDoesNotOwnTheEvent() throws Exception {
-        Event saved = eventRepository.save(event("Image Event", at(1)));
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
         mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
                         .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
@@ -925,8 +959,8 @@ class EventControllerIntegrationTest {
     void getEvents_excludesPastEventsByDefaultAndIncludesFutureEvents() throws Exception {
         OffsetDateTime past = at(-2);
         OffsetDateTime future = at(2);
-        eventRepository.save(event("Past Event", past));
-        eventRepository.save(event("Future Event", future));
+        eventRepository.save(withGenres(event("Past Event", past), amapiano));
+        eventRepository.save(withGenres(event("Future Event", future), amapiano));
 
         mockMvc.perform(get("/api/events?page=0&size=10"))
                 .andExpect(status().isOk())
@@ -941,8 +975,8 @@ class EventControllerIntegrationTest {
     void getEvents_withUpcomingFalseReturnsPastAndFutureEvents() throws Exception {
         OffsetDateTime past = at(-2);
         OffsetDateTime future = at(2);
-        eventRepository.save(event("Past Event", past));
-        eventRepository.save(event("Future Event", future));
+        eventRepository.save(withGenres(event("Past Event", past), amapiano));
+        eventRepository.save(withGenres(event("Future Event", future), amapiano));
 
         mockMvc.perform(get("/api/events?page=0&size=10&upcoming=false"))
                 .andExpect(status().isOk())
@@ -956,13 +990,20 @@ class EventControllerIntegrationTest {
     }
 
     @Test
-    void getEvents_capsRequestedSizeAtFifty() throws Exception {
-        eventRepository.save(event("Future Event", at(2)));
+    void getEvents_returns400WhenSizeExceedsOneHundred() throws Exception {
+        mockMvc.perform(get("/api/events?page=0&size=101"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.message").value(containsString("size must be between 1 and 100")))
+                .andDo(document("events-list-invalid-size", responseFields(ERROR_RESPONSE)));
+    }
 
-        mockMvc.perform(get("/api/events?page=0&size=1000"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.size").value(50))
-                .andExpect(jsonPath("$.content.length()").value(1));
+    @Test
+    void getEvents_returns400WhenPageIsNegative() throws Exception {
+        mockMvc.perform(get("/api/events?page=-1&size=10"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.message").value(containsString("page must be 0 or greater")));
     }
 
     @Test
@@ -1022,5 +1063,326 @@ class EventControllerIntegrationTest {
         mockMvc.perform(get("/api/events/filters"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.dateRange").doesNotExist());
+    }
+
+    // ---------------------------------------------------------- event detail
+
+    @Test
+    void getEvent_returnsTheEventForAnAnonymousCaller() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Live Amapiano Night", at(2)), amapiano, house));
+
+        mockMvc.perform(get("/api/events/{eventId}", saved.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(saved.getId().intValue()))
+                .andExpect(jsonPath("$.title").value("Live Amapiano Night"))
+                .andExpect(jsonPath("$.eventDate").value(iso(at(2))))
+                .andExpect(jsonPath("$.cityId").value(city.getId().intValue()))
+                .andExpect(jsonPath("$.cityName").value("Cape Town"))
+                .andExpect(jsonPath("$.venueId").value(venue.getId().intValue()))
+                .andExpect(jsonPath("$.venueName").value(VENUE_NAME))
+                .andExpect(jsonPath("$.venueImageUrl").doesNotExist())
+                .andExpect(jsonPath("$.genres.length()").value(2))
+                .andExpect(jsonPath("$.mainGenre.genreName").value("Amapiano"))
+                .andExpect(jsonPath("$.images.length()").value(0))
+                .andDo(document("events-get-by-id",
+                        pathParameters(parameterWithName("eventId").description("Identifier of the event")),
+                        responseFields(EVENT_RESPONSE_FIELDS)));
+    }
+
+    @Test
+    void getEvent_returns404ForAnUnknownId() throws Exception {
+        mockMvc.perform(get("/api/events/{eventId}", 999999L))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.message").value("Event not found"))
+                .andDo(document("events-get-by-id-not-found", responseFields(ERROR_RESPONSE)));
+    }
+
+    // ---------------------------------------------------------- event update
+
+    @Test
+    void patchEvent_updatesTheEventForTheOwner() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Old Title", at(2)), amapiano));
+        OffsetDateTime newDate = at(5);
+
+        mockMvc.perform(patch("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"New Title\",\"description\":\"New details.\",\"eventDate\":\""
+                                + iso(newDate) + "\",\"genreIds\":[" + kwaito.getId() + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(saved.getId().intValue()))
+                .andExpect(jsonPath("$.title").value("New Title"))
+                .andExpect(jsonPath("$.description").value("New details."))
+                .andExpect(jsonPath("$.eventDate").value(iso(newDate)))
+                .andExpect(jsonPath("$.cityId").value(city.getId().intValue()))
+                .andExpect(jsonPath("$.genres.length()").value(1))
+                .andExpect(jsonPath("$.genres[0].genreName").value("Kwaito"))
+                .andExpect(jsonPath("$.mainGenre.genreName").value("Kwaito"))
+                .andDo(document("events-patch",
+                        pathParameters(parameterWithName("eventId").description("Identifier of the event")),
+                        requestFields(
+                                fieldWithPath("title").description("New title, at most 255 characters; omit or send null to keep the current value").optional(),
+                                fieldWithPath("description").description("New description; omit or send null to keep the current value").optional(),
+                                fieldWithPath("eventDate").description("New ISO 8601 offset date-time; must be in the future, normalized to SAST `+02:00`").optional(),
+                                fieldWithPath("cityId").description("Identifier of the new city").optional().type(JsonFieldType.NUMBER),
+                                fieldWithPath("genreIds").description("Replacement ordered genre ids (1 to 3); position 1 is the main genre").optional()),
+                        responseFields(EVENT_RESPONSE_FIELDS)));
+
+        Event persisted = eventRepository.findById(saved.getId()).orElseThrow();
+        assertThat(persisted.getTitle()).isEqualTo("New Title");
+        assertThat(persisted.getDescription()).isEqualTo("New details.");
+        assertThat(persisted.getEventDate().toInstant()).isEqualTo(newDate.toInstant());
+
+        // The replacement genre links are only visible through a fresh request (the collection is
+        // lazy and open-in-view is off).
+        mockMvc.perform(get("/api/events/{eventId}", saved.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.genres.length()").value(1))
+                .andExpect(jsonPath("$.genres[0].genreName").value("Kwaito"));
+    }
+
+    @Test
+    void patchEvent_returns404ForAnotherVenueAndLeavesTheEventUnchanged() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Old Title", at(2)), amapiano));
+
+        mockMvc.perform(patch("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(otherVenueToken()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Hijacked\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.message").value("Event not found"));
+
+        assertThat(eventRepository.findById(saved.getId()).orElseThrow().getTitle()).isEqualTo("Old Title");
+    }
+
+    @Test
+    void patchEvent_returns404ForAnUnknownId() throws Exception {
+        mockMvc.perform(patch("/api/events/{eventId}", 999999L)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Nope\"}"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void patchEvent_returns400ForAPastDate() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Old Title", at(2)), amapiano));
+
+        mockMvc.perform(patch("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"eventDate\":\"" + iso(at(-1)) + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("eventDate must be in the future"))
+                .andDo(document("events-patch-validation", responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
+    void patchEvent_returns400ForAnUnknownCity() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Old Title", at(2)), amapiano));
+
+        mockMvc.perform(patch("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cityId\":999999}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("Unknown city")));
+    }
+
+    @Test
+    void patchEvent_returns400ForABlankTitle() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Old Title", at(2)), amapiano));
+
+        mockMvc.perform(patch("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"   \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("title")));
+    }
+
+    @Test
+    void patchEvent_returns401WithoutAToken() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Old Title", at(2)), amapiano));
+
+        mockMvc.perform(patch("/api/events/{eventId}", saved.getId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Nope\"}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void patchEvent_returns403ForUserRole() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Old Title", at(2)), amapiano));
+
+        mockMvc.perform(patch("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(userToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Nope\"}"))
+                .andExpect(status().isForbidden());
+    }
+
+    // ---------------------------------------------------------- event delete
+
+    @Test
+    void deleteEvent_removesTheRowAndItsImageFiles() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk());
+
+        String objectKey = eventImageRepository.findAll().get(0).getObjectKey();
+        List<Path> files = List.of(
+                MEDIA_ROOT.resolve(objectKey + "-480.jpg"),
+                MEDIA_ROOT.resolve(objectKey + "-960.jpg"));
+        assertThat(files).allMatch(Files::exists);
+
+        mockMvc.perform(delete("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isNoContent())
+                .andDo(document("events-delete",
+                        pathParameters(parameterWithName("eventId").description("Identifier of the event to delete"))));
+
+        assertThat(eventRepository.findById(saved.getId())).isEmpty();
+        assertThat(eventImageRepository.count()).isZero();
+        assertThat(files).noneMatch(Files::exists);
+    }
+
+    @Test
+    void deleteEvent_returns204AndStaysDeletedWhenFileDeletionFails() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(1000, 500), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk());
+
+        doThrow(new MediaStorageException("disk unavailable", new IOException("boom")))
+                .when(imageStorage).deleteAll(anyString());
+
+        mockMvc.perform(delete("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isNoContent());
+
+        assertThat(eventRepository.findById(saved.getId())).isEmpty();
+        assertThat(eventImageRepository.count()).isZero();
+    }
+
+    @Test
+    void deleteEvent_returns404ForAnotherVenueAndKeepsTheEvent() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+
+        mockMvc.perform(delete("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(otherVenueToken())))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404));
+
+        assertThat(eventRepository.findById(saved.getId())).isPresent();
+    }
+
+    @Test
+    void deleteEvent_returns404ForAnUnknownId() throws Exception {
+        mockMvc.perform(delete("/api/events/{eventId}", 999999L)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void deleteEvent_returns401WithoutAToken() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+
+        mockMvc.perform(delete("/api/events/{eventId}", saved.getId()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void deleteEvent_returns403ForUserRole() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+
+        mockMvc.perform(delete("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(userToken)))
+                .andExpect(status().isForbidden());
+    }
+
+    // -------------------------------------------------------- the venue's own events
+
+    @Test
+    void getMyEvents_returnsOnlyTheAuthenticatedVenuesEventsPaged() throws Exception {
+        eventRepository.save(withGenres(event("First", at(1)), amapiano));
+        eventRepository.save(withGenres(event("Second", at(2)), house));
+        eventRepository.save(withGenres(event("Third", at(3)), kwaito));
+        User other = userRepository.save(User.builder()
+                .email("other@example.com")
+                .name("Other Venue")
+                .passwordHash(passwordEncoder.encode("secret123"))
+                .role(Role.VENUE)
+                .createdAt(Instant.now())
+                .build());
+        Event foreign = event("Foreign", at(4));
+        foreign.setVenue(other);
+        eventRepository.save(withGenres(foreign, house));
+
+        mockMvc.perform(get("/api/venues/me/events?page=0&size=2")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.content[0].title").value("First"))
+                .andExpect(jsonPath("$.content[1].title").value("Second"))
+                .andExpect(jsonPath("$.content[0].venueId").value(venue.getId().intValue()))
+                .andDo(document("events-my-list",
+                        queryParameters(
+                                parameterWithName("page").description("Zero-based page number (default 0)").optional(),
+                                parameterWithName("size").description("Events per page (default 10, must be between 1 and 100)").optional()),
+                        relaxedResponseFields(EVENT_LIST_RESPONSE)));
+    }
+
+    @Test
+    void getMyEvents_includesPastEvents() throws Exception {
+        eventRepository.save(withGenres(event("Past Event", at(-3)), amapiano));
+        eventRepository.save(withGenres(event("Future Event", at(3)), amapiano));
+
+        mockMvc.perform(get("/api/venues/me/events?page=0&size=10")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content[0].title").value("Past Event"))
+                .andExpect(jsonPath("$.content[1].title").value("Future Event"));
+    }
+
+    @Test
+    void getMyEvents_returns400WhenSizeExceedsOneHundred() throws Exception {
+        mockMvc.perform(get("/api/venues/me/events?page=0&size=101")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("size must be between 1 and 100")));
+    }
+
+    @Test
+    void getMyEvents_returns401WithoutAToken() throws Exception {
+        mockMvc.perform(get("/api/venues/me/events"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void getMyEvents_returns403ForUserRole() throws Exception {
+        mockMvc.perform(get("/api/venues/me/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(userToken)))
+                .andExpect(status().isForbidden());
+    }
+
+    /** A second VENUE account, used by the ownership tests. */
+    private String otherVenueToken() {
+        User other = userRepository.save(User.builder()
+                .email("other@example.com")
+                .name("Other Venue")
+                .passwordHash(passwordEncoder.encode("secret123"))
+                .role(Role.VENUE)
+                .createdAt(Instant.now())
+                .build());
+        return token(Role.VENUE, other.getEmail(), other.getId());
     }
 }

@@ -1,9 +1,7 @@
 package co.za.diwakae.event.image;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.web.server.ResponseStatusException;
 
 import javax.imageio.ImageIO;
 import java.awt.Color;
@@ -79,52 +77,47 @@ class ImageProcessorTest {
     }
 
     @Test
-    void process_rejectsUnsupportedDeclaredContentTypeWith415() {
+    void process_rejectsUnsupportedDeclaredContentType() {
         assertThatThrownBy(() -> processor.process(file(jpeg(100, 100), "image/gif")))
-                .isInstanceOf(ResponseStatusException.class)
-                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
-                        .isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE));
+                .isInstanceOf(UnsupportedImageTypeException.class)
+                .hasMessageContaining("only JPEG and PNG");
     }
 
     @Test
-    void process_rejectsDecodableButUnsupportedActualFormatWith415() {
+    void process_rejectsDecodableButUnsupportedActualFormat() {
         assertThatThrownBy(() -> processor.process(file(gif(100, 100), "image/jpeg")))
-                .isInstanceOf(ResponseStatusException.class)
-                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
-                        .isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE));
+                .isInstanceOf(UnsupportedImageTypeException.class)
+                .hasMessageContaining("only JPEG and PNG");
     }
 
     @Test
-    void process_rejectsCorruptBytesWith400() {
+    void process_rejectsCorruptBytes() {
         MockMultipartFile corrupt = new MockMultipartFile(
                 "file", "corrupt.jpg", "image/jpeg", "not-an-image".getBytes(StandardCharsets.UTF_8));
 
         assertThatThrownBy(() -> processor.process(corrupt))
-                .isInstanceOf(ResponseStatusException.class)
-                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
-                        .isEqualTo(HttpStatus.BAD_REQUEST));
+                .isInstanceOf(InvalidImageException.class)
+                .hasMessageContaining("not a decodable image");
     }
 
     @Test
-    void process_rejectsFilesOverTheTenMegabytePerFileCapWith413() {
+    void process_rejectsFilesOverTheTenMegabytePerFileCap() {
         MockMultipartFile oversize = new MockMultipartFile(
                 "file", "large.jpg", "image/jpeg",
                 new byte[(int) ImageProcessor.MAX_FILE_BYTES + 1]);
 
         assertThatThrownBy(() -> processor.process(oversize))
-                .isInstanceOf(ResponseStatusException.class)
-                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
-                        .isEqualTo(HttpStatus.CONTENT_TOO_LARGE));
+                .isInstanceOf(ImageTooLargeException.class)
+                .hasMessageContaining("10MB");
     }
 
     @Test
-    void process_rejectsEmptyFilesWith400() {
+    void process_rejectsEmptyFiles() {
         MockMultipartFile empty = new MockMultipartFile("file", "empty.jpg", "image/jpeg", new byte[0]);
 
         assertThatThrownBy(() -> processor.process(empty))
-                .isInstanceOf(ResponseStatusException.class)
-                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
-                        .isEqualTo(HttpStatus.BAD_REQUEST));
+                .isInstanceOf(InvalidImageException.class)
+                .hasMessageContaining("required");
     }
 
     private static MockMultipartFile file(byte[] bytes, String contentType) {

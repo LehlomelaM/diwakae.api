@@ -3,6 +3,8 @@ package co.za.diwakae.event;
 import co.za.diwakae.auth.JwtService;
 import co.za.diwakae.city.City;
 import co.za.diwakae.city.CityRepository;
+import co.za.diwakae.genre.Genre;
+import co.za.diwakae.genre.GenreRepository;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
@@ -71,6 +73,9 @@ class EventImageUploadLimitIntegrationTest {
     @Autowired
     private EventImageRepository eventImageRepository;
 
+    @Autowired
+    private GenreRepository genreRepository;
+
     private String venueToken;
     private Long eventId;
 
@@ -80,6 +85,7 @@ class EventImageUploadLimitIntegrationTest {
         eventRepository.deleteAll();
         cityRepository.deleteAll();
         userRepository.deleteAll();
+        genreRepository.deleteAll();
 
         User venue = userRepository.save(User.builder()
                 .email("venue@example.com")
@@ -89,12 +95,21 @@ class EventImageUploadLimitIntegrationTest {
                 .createdAt(Instant.now())
                 .build());
         City city = cityRepository.save(City.builder().name("Cape Town").build());
-        Event event = eventRepository.save(Event.builder()
+        Genre genre = genreRepository.save(Genre.builder().name("Amapiano").build());
+        Event event = Event.builder()
                 .venue(venue)
                 .city(city)
                 .title("Image Event")
                 .eventDate(OffsetDateTime.now(ZoneOffset.ofHours(2)).plusDays(1))
+                .build();
+        // Every event carries at least one genre: the feed maps mainGenre from position 1, and this
+        // row is left behind in the shared dev database for whichever test class runs next.
+        event.getGenres().add(EventGenre.builder()
+                .event(event)
+                .genre(genre)
+                .position(1)
                 .build());
+        event = eventRepository.save(event);
 
         String token = jwtService.generateToken(User.builder()
                 .id(venue.getId())

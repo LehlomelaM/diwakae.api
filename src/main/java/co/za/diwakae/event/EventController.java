@@ -3,6 +3,7 @@ package co.za.diwakae.event;
 import co.za.diwakae.auth.AuthenticatedUser;
 import co.za.diwakae.event.dto.EventFiltersResponse;
 import co.za.diwakae.event.dto.EventImageResponse;
+import co.za.diwakae.event.dto.EventPatchRequest;
 import co.za.diwakae.event.dto.EventRequest;
 import co.za.diwakae.event.dto.EventResponse;
 import jakarta.validation.Valid;
@@ -11,7 +12,16 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 @RestController
@@ -45,6 +55,40 @@ public class EventController {
     @GetMapping("/filters")
     public ResponseEntity<EventFiltersResponse> getFilters() {
         return ResponseEntity.ok(eventService.getFilters());
+    }
+
+    /** Public detail view: direct links and the venue edit form both load an event this way. */
+    @GetMapping("/{eventId}")
+    public ResponseEntity<EventResponse> getEvent(@PathVariable Long eventId) {
+        return ResponseEntity.ok(eventService.getEvent(eventId));
+    }
+
+    /**
+     * Partial update, owner only. The security chain has no URL rule for this method yet, so the
+     * role check lives here; ownership is enforced by the service and answers 404 for another
+     * venue's event.
+     */
+    @PatchMapping("/{eventId}")
+    @PreAuthorize("hasRole('VENUE')")
+    public ResponseEntity<EventResponse> updateEvent(
+            @PathVariable Long eventId,
+            @Valid @RequestBody EventPatchRequest request,
+            @AuthenticationPrincipal AuthenticatedUser venue) {
+        return ResponseEntity.ok(eventService.updateEvent(eventId, request, venue.id()));
+    }
+
+    /**
+     * Hard delete, owner only. The security chain has no URL rule for this method yet, so the role
+     * check lives here; ownership is enforced by the service and answers 404 for another venue's
+     * event.
+     */
+    @DeleteMapping("/{eventId}")
+    @PreAuthorize("hasRole('VENUE')")
+    public ResponseEntity<Void> deleteEvent(
+            @PathVariable Long eventId,
+            @AuthenticationPrincipal AuthenticatedUser venue) {
+        eventService.deleteEvent(eventId, venue.id());
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping(path = "/{eventId}/images", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

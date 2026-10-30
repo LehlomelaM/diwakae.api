@@ -3,7 +3,6 @@ package co.za.diwakae.event.image;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -11,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -53,6 +53,15 @@ class LocalImageStorageTest {
     }
 
     @Test
+    void store_acceptsTheVenueNamespaceAndWritesUnderTheVenuesPrefix() {
+        String objectKey = storage.store(ImageNamespace.VENUES, 7L, VARIANTS);
+
+        assertThat(objectKey).matches("venues/7/[0-9a-f-]{36}");
+        assertThat(root.resolve(objectKey + "-480.jpg")).exists();
+        assertThat(root.resolve(objectKey + "-960.jpg")).exists();
+    }
+
+    @Test
     void store_keepsCreatedDirectoriesTraversableWithoutForcingUnexpectedModes() throws IOException {
         String objectKey = storage.store(42L, VARIANTS);
 
@@ -89,6 +98,23 @@ class LocalImageStorageTest {
     }
 
     @Test
+    void deleteAll_removesVenueImageVariantsToo() {
+        String first = storage.store(ImageNamespace.VENUES, 7L, VARIANTS);
+        String second = storage.store(ImageNamespace.VENUES, 7L, VARIANTS);
+        List<Path> firstFiles = List.of(
+                root.resolve(first + "-480.jpg"),
+                root.resolve(first + "-960.jpg"));
+        List<Path> secondFiles = List.of(
+                root.resolve(second + "-480.jpg"),
+                root.resolve(second + "-960.jpg"));
+
+        storage.deleteAll(first);
+
+        assertThat(firstFiles).noneMatch(Files::exists);
+        assertThat(secondFiles).allMatch(Files::exists);
+    }
+
+    @Test
     void deleteAll_rejectsCraftedKeysAndCannotDeleteFilesOutsideTheRoot() throws IOException {
         Files.createDirectories(tempDir);
         Path outsideSentinel = tempDir.resolve("media-sentinel.jpg");
@@ -97,14 +123,32 @@ class LocalImageStorageTest {
         Path siblingSentinel = root.resolve("events-sentinel.jpg");
         Files.writeString(siblingSentinel, "inside root but outside an event directory");
 
+        String uuid = UUID.randomUUID().toString();
+
         assertThatThrownBy(() -> storage.deleteAll("../media"))
-                .isInstanceOf(ResponseStatusException.class);
+                .isInstanceOf(InvalidMediaKeyException.class);
         assertThatThrownBy(() -> storage.deleteAll("../media/.."))
-                .isInstanceOf(ResponseStatusException.class);
+                .isInstanceOf(InvalidMediaKeyException.class);
         assertThatThrownBy(() -> storage.deleteAll("events/42/.."))
-                .isInstanceOf(ResponseStatusException.class);
+                .isInstanceOf(InvalidMediaKeyException.class);
         assertThatThrownBy(() -> storage.deleteAll("events/42/not-a-uuid"))
-                .isInstanceOf(ResponseStatusException.class);
+                .isInstanceOf(InvalidMediaKeyException.class);
+        // Path traversal dressed as a whitelisted prefix.
+        assertThatThrownBy(() -> storage.deleteAll("events/42/../43/" + uuid))
+                .isInstanceOf(InvalidMediaKeyException.class);
+        assertThatThrownBy(() -> storage.deleteAll("events/" + uuid))
+                .isInstanceOf(InvalidMediaKeyException.class);
+        assertThatThrownBy(() -> storage.deleteAll("events/42/" + uuid + "/extra"))
+                .isInstanceOf(InvalidMediaKeyException.class);
+        // Unknown or misspelt prefixes are not part of the whitelist.
+        assertThatThrownBy(() -> storage.deleteAll("venue/42/" + uuid))
+                .isInstanceOf(InvalidMediaKeyException.class);
+        assertThatThrownBy(() -> storage.deleteAll("users/42/" + uuid))
+                .isInstanceOf(InvalidMediaKeyException.class);
+        assertThatThrownBy(() -> storage.deleteAll("Events/42/" + uuid))
+                .isInstanceOf(InvalidMediaKeyException.class);
+        assertThatThrownBy(() -> storage.deleteAll("venues/not-a-number/" + uuid))
+                .isInstanceOf(InvalidMediaKeyException.class);
         storage.deleteAll("");
 
         assertThat(outsideSentinel).exists();

@@ -1,13 +1,13 @@
 package co.za.diwakae.event.image;
 
 import com.drew.imaging.ImageMetadataReader;
+import com.drew.imaging.ImageProcessingException;
 import com.drew.metadata.Metadata;
+import com.drew.metadata.MetadataException;
 import com.drew.metadata.exif.ExifDirectoryBase;
 import com.drew.metadata.exif.ExifIFD0Directory;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.web.server.ResponseStatusException;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -30,7 +30,8 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Validates, orients, downscales and re-encodes an uploaded event image.
+ * Validates, orients, downscales and re-encodes an uploaded image (event images and venue profile
+ * images go through this same pipeline).
  *
  * <p>Validation is deliberately independent of the declared content type: the bytes are decoded
  * by ImageIO and must be a real JPEG or PNG. Dimensions are read with an {@link ImageReader}
@@ -50,89 +51,44 @@ public class ImageProcessor {
     static final long MAX_FILE_BYTES = 10L * 1024 * 1024;
     static final long MAX_PIXELS = 40_000_000L;
 
+    private static final String NOT_DECODABLE = "The uploaded file is not a decodable image";
+
     private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of("image/jpeg", "image/png");
     private static final Set<String> ALLOWED_FORMATS = Set.of("jpeg", "jpg", "png");
     private static final float JPEG_QUALITY = 0.8f;
 
     public ProcessedImage process(MultipartFile file) {
         if (file == null || file.isEmpty()) {
-            throw badRequest("Image file is required");
+            throw new InvalidImageException("Image file is required");
         }
 
         String contentType = normalizeContentType(file.getContentType());
         if (!ALLOWED_CONTENT_TYPES.contains(contentType)) {
-            throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+            throw new UnsupportedImageTypeException(
                     "Unsupported image type; only JPEG and PNG are allowed");
         }
         if (file.getSize() > MAX_FILE_BYTES) {
-            throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE,
-                    "Image file exceeds the maximum allowed size of 10MB");
+            throw new ImageTooLargeException("Image file exceeds the maximum allowed size of 10MB");
         }
 
         byte[] bytes;
         try {
             bytes = file.getBytes();
         } catch (IOException ex) {
-            throw badRequest("Could not read the uploaded image");
+            throw new InvalidImageException("Could not read the uploaded image");
         }
         if (bytes.length == 0) {
-            throw badRequest("Image file is required");
+            throw new InvalidImageException("Image file is required");
         }
         if (bytes.length > MAX_FILE_BYTES) {
-            throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE,
-                    "Image file exceeds the maximum allowed size of 10MB");
+            throw new ImageTooLargeException("Image file exceeds the maximum allowed size of 10MB");
         }
 
         return processBytes(bytes);
     }
 
     ProcessedImage processBytes(byte[] bytes) {
-        BufferedImage decoded;
-        int rawWidth;
-        int rawHeight;
-
-        try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
-            if (input == null) {
-                throw badRequest("The uploaded file is not a decodable image");
-            }
-            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
-            if (!readers.hasNext()) {
-                throw badRequest("The uploaded file is not a decodable image");
-            }
-
-            ImageReader reader = readers.next();
-            try {
-                reader.setInput(input, true, true);
-                String format = reader.getFormatName() == null
-                        ? ""
-                        : reader.getFormatName().toLowerCase(Locale.ROOT);
-                if (!ALLOWED_FORMATS.contains(format)) {
-                    throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
-                            "Unsupported image format; only JPEG and PNG are allowed");
-                }
-
-                rawWidth = reader.getWidth(0);
-                rawHeight = reader.getHeight(0);
-                if (rawWidth <= 0 || rawHeight <= 0) {
-                    throw badRequest("The uploaded file is not a decodable image");
-                }
-                if ((long) rawWidth * rawHeight > MAX_PIXELS) {
-                    throw badRequest("Image dimensions exceed the maximum allowed 40 megapixels");
-                }
-
-                decoded = reader.read(0);
-            } finally {
-                reader.dispose();
-            }
-        } catch (ResponseStatusException ex) {
-            throw ex;
-        } catch (IOException | RuntimeException ex) {
-            throw badRequest("The uploaded file is not a decodable image");
-        }
-
-        if (decoded == null) {
-            throw badRequest("The uploaded file is not a decodable image");
-        }
+        BufferedImage decoded = decode(bytes);
 
         BufferedImage oriented = applyOrientation(decoded, readExifOrientation(bytes));
         BufferedImage rgb = flattenToRgb(oriented);
@@ -148,6 +104,55 @@ public class ImageProcessor {
         return new ProcessedImage(sourceWidth, sourceHeight, List.copyOf(variants));
     }
 
+    /**
+     * Decodes the bytes into a full image after the cheap header checks. The only recoverable
+     * failures are I/O and format ones; anything else thrown by a third-party reader is a bug in
+     * that reader and must not be silently turned into a client error.
+     */
+    private static BufferedImage decode(byte[] bytes) {
+        try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            if (input == null) {
+                throw new InvalidImageException(NOT_DECODABLE);
+            }
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) {
+                throw new InvalidImageException(NOT_DECODABLE);
+            }
+
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                String format = reader.getFormatName() == null
+                        ? ""
+                        : reader.getFormatName().toLowerCase(Locale.ROOT);
+                if (!ALLOWED_FORMATS.contains(format)) {
+                    throw new UnsupportedImageTypeException(
+                            "Unsupported image format; only JPEG and PNG are allowed");
+                }
+
+                int rawWidth = reader.getWidth(0);
+                int rawHeight = reader.getHeight(0);
+                if (rawWidth <= 0 || rawHeight <= 0) {
+                    throw new InvalidImageException(NOT_DECODABLE);
+                }
+                if ((long) rawWidth * rawHeight > MAX_PIXELS) {
+                    throw new InvalidImageException(
+                            "Image dimensions exceed the maximum allowed 40 megapixels");
+                }
+
+                BufferedImage image = reader.read(0);
+                if (image == null) {
+                    throw new InvalidImageException(NOT_DECODABLE);
+                }
+                return image;
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException ex) {
+            throw new InvalidImageException(NOT_DECODABLE);
+        }
+    }
+
     private static String normalizeContentType(String contentType) {
         if (contentType == null) {
             return "";
@@ -157,6 +162,10 @@ public class ImageProcessor {
         return value.trim().toLowerCase(Locale.ROOT);
     }
 
+    /**
+     * EXIF orientation is cosmetic: a file without the tag (PNG, stripped JPEG) or with metadata the
+     * extractor cannot parse is treated as upright instead of being rejected.
+     */
     private static int readExifOrientation(byte[] bytes) {
         try {
             Metadata metadata = ImageMetadataReader.readMetadata(new ByteArrayInputStream(bytes));
@@ -164,8 +173,8 @@ public class ImageProcessor {
             if (directory != null && directory.containsTag(ExifDirectoryBase.TAG_ORIENTATION)) {
                 return directory.getInt(ExifDirectoryBase.TAG_ORIENTATION);
             }
-        } catch (Exception ignored) {
-            // No EXIF (for example PNG) or unreadable metadata: treat the image as upright.
+        } catch (ImageProcessingException | MetadataException | IOException ex) {
+            // No usable EXIF block: treat the image as upright.
         }
         return 1;
     }
@@ -287,15 +296,10 @@ public class ImageProcessor {
             writer.write(null, new IIOImage(image, null, null), parameters);
         } catch (IOException ex) {
             // Encoding is a server-side operation; a failure here is not the client's fault.
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    "Could not process the uploaded image", ex);
+            throw new MediaStorageException("Could not process the uploaded image", ex);
         } finally {
             writer.dispose();
         }
         return output.toByteArray();
-    }
-
-    private static ResponseStatusException badRequest(String message) {
-        return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
     }
 }

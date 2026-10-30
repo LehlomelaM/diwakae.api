@@ -3,9 +3,7 @@ package co.za.diwakae.event.image;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -28,15 +26,24 @@ import java.util.stream.Stream;
  * Local-filesystem {@link ImageStorage}. The configured root is normalized once; every write or
  * delete is resolved underneath it and the final path is checked so a crafted key can never
  * escape the media directory. Keys and file names are always server-generated UUIDs.
+ *
+ * <p>Accepted keys are a whitelist, not a free-form path: {@code <namespace>/{numericId}/{uuid}}
+ * where the namespace is one of {@link ImageNamespace} ({@code events}, {@code venues}). Anything
+ * else - a traversal attempt, an unknown prefix, a non-numeric owner, a missing or malformed UUID -
+ * is rejected before it touches the filesystem.</p>
  */
 @Component
 public class LocalImageStorage implements ImageStorage {
 
     private static final Logger log = LoggerFactory.getLogger(LocalImageStorage.class);
 
-    /** The only key shape this service ever generates or accepts: events/{numericId}/{uuid}. */
+    /**
+     * The only key shapes this service generates or accepts, built from the namespace whitelist:
+     * {@code events/{numericId}/{uuid}} and {@code venues/{numericId}/{uuid}}.
+     */
     private static final Pattern OBJECT_KEY_PATTERN = Pattern.compile(
-            "events/\\d+/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+            "^" + ImageNamespace.prefixPattern()
+                    + "/\\d+/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
     /** Stored variants must be readable by nginx (www-data), not just the application user. */
     private static final Set<PosixFilePermission> FILE_PERMISSIONS =
@@ -51,12 +58,13 @@ public class LocalImageStorage implements ImageStorage {
     }
 
     @Override
-    public String store(Long eventId, List<ProcessedVariant> variants) {
-        if (eventId == null || variants == null || variants.isEmpty()) {
-            throw new IllegalArgumentException("An event id and at least one variant are required");
+    public String store(ImageNamespace namespace, Long ownerId, List<ProcessedVariant> variants) {
+        if (namespace == null || ownerId == null || variants == null || variants.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "An image namespace, an owner id and at least one variant are required");
         }
 
-        String objectKey = "events/" + eventId + "/" + UUID.randomUUID();
+        String objectKey = namespace.prefix() + "/" + ownerId + "/" + UUID.randomUUID();
         Path directory = resolveUnderRoot(objectKey).getParent();
         List<Path> written = new ArrayList<>();
 
@@ -71,12 +79,11 @@ public class LocalImageStorage implements ImageStorage {
             return objectKey;
         } catch (IOException | RuntimeException ex) {
             written.forEach(this::deleteQuietly);
-            if (ex instanceof ResponseStatusException responseStatusException) {
-                throw responseStatusException;
+            if (ex instanceof InvalidMediaKeyException invalidKey) {
+                throw invalidKey;
             }
-            log.error("Failed to store event image {}", objectKey, ex);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    "Could not store the event image", ex);
+            log.error("Failed to store image {}", objectKey, ex);
+            throw new MediaStorageException("Could not store the image", ex);
         }
     }
 
@@ -90,7 +97,7 @@ public class LocalImageStorage implements ImageStorage {
         Path directory = base.getParent();
         ensureStrictlyUnderRoot(base);
         if (directory == null) {
-            throw invalidObjectKey();
+            throw new InvalidMediaKeyException();
         }
         // Re-check the directory itself: an earlier normalize must never turn a crafted key into
         // the media root or one of its ancestors before we list its contents.
@@ -110,14 +117,13 @@ public class LocalImageStorage implements ImageStorage {
             for (Path file : filesToDelete) {
                 ensureStrictlyUnderRoot(file);
                 if (!directory.equals(file.getParent())) {
-                    throw invalidObjectKey();
+                    throw new InvalidMediaKeyException();
                 }
                 Files.deleteIfExists(file);
             }
         } catch (IOException ex) {
-            log.error("Failed to delete event image files for {}", objectKey, ex);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    "Could not delete the event image files", ex);
+            log.error("Failed to delete image files for {}", objectKey, ex);
+            throw new MediaStorageException("Could not delete the image files", ex);
         }
     }
 
@@ -163,7 +169,7 @@ public class LocalImageStorage implements ImageStorage {
 
     private Path resolveUnderRoot(String objectKey) {
         if (objectKey == null || !OBJECT_KEY_PATTERN.matcher(objectKey).matches()) {
-            throw invalidObjectKey();
+            throw new InvalidMediaKeyException();
         }
         Path resolved = root.resolve(objectKey).normalize();
         ensureStrictlyUnderRoot(resolved);
@@ -173,12 +179,8 @@ public class LocalImageStorage implements ImageStorage {
     /** Rejects the root itself as well as anything outside it; keys must be strictly under root. */
     private void ensureStrictlyUnderRoot(Path path) {
         if (path.equals(root) || !path.startsWith(root)) {
-            throw invalidObjectKey();
+            throw new InvalidMediaKeyException();
         }
-    }
-
-    private static ResponseStatusException invalidObjectKey() {
-        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid media object key");
     }
 
     private static String fileName(String objectKey, int width) {
@@ -189,7 +191,7 @@ public class LocalImageStorage implements ImageStorage {
         try {
             Files.deleteIfExists(path);
         } catch (IOException ex) {
-            log.warn("Could not delete partially written event image {}", path, ex);
+            log.warn("Could not delete partially written image {}", path, ex);
         }
     }
 }
