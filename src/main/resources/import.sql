@@ -4,7 +4,8 @@
 -- NOTE: Hibernate's default import extractor reads one statement per line,
 -- so every statement must be on a single line.
 
-INSERT INTO users (email, name, password_hash, role, created_at) VALUES ('venue@example.com', 'Example Venue', '$2a$10$m7.nOjfVjTM.w95QiI2A8evOo7B.Cw0AX.x9daugrpcADS7G.000q', 'VENUE', TIMESTAMP WITH TIME ZONE '2026-01-01 09:00:00+02:00');
+INSERT INTO users (email, name, password_hash, role, created_at, verified_at) VALUES ('venue@example.com', 'Example Venue', '$2a$10$m7.nOjfVjTM.w95QiI2A8evOo7B.Cw0AX.x9daugrpcADS7G.000q', 'VENUE', TIMESTAMP WITH TIME ZONE '2026-01-01 09:00:00+02:00', TIMESTAMP WITH TIME ZONE '2026-01-01 09:00:00+02:00');
+INSERT INTO venue_profiles (user_id, venue_name, contact_person, phone, street_address, suburb, postal_code, venue_type, description, created_at, updated_at) SELECT id, 'Example Venue', 'Example Venue', '', '', '', '', 'OTHER', 'Example venue seeded for local development.', TIMESTAMP WITH TIME ZONE '2026-01-01 09:00:00+02:00', TIMESTAMP WITH TIME ZONE '2026-01-01 09:00:00+02:00' FROM users WHERE email = 'venue@example.com';
 INSERT INTO cities (name) VALUES ('Cape Town');
 INSERT INTO cities (name) VALUES ('Durban');
 INSERT INTO cities (name) VALUES ('Johannesburg');
