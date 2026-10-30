@@ -4,27 +4,39 @@ import co.za.diwakae.auth.JwtService;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
 
+import jakarta.servlet.Filter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.WebApplicationContext;
 
+import java.util.stream.Stream;
+
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -84,6 +96,40 @@ class SecurityConfigTest {
     }
 
     @Test
+    void postAuthVerify_isReachableWithoutToken() throws Exception {
+        probeMvc().perform(post("/api/auth/verify")
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"token\":\"raw-token\"}"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(AnyPathProbeController.BODY));
+    }
+
+    @Test
+    void postAuthResend_isReachableWithoutToken() throws Exception {
+        probeMvc().perform(post("/api/auth/resend")
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"email\":\"user@example.com\"}"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(AnyPathProbeController.BODY));
+    }
+
+    @Test
+    void postContact_isReachableWithoutToken() throws Exception {
+        probeMvc().perform(post("/api/contact")
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"category\":\"QUERY\",\"name\":\"A\",\"email\":\"a@example.com\",\"message\":\"hi\"}"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(AnyPathProbeController.BODY));
+    }
+
+    @Test
+    void getSingleEventDetail_isReachableWithoutToken() throws Exception {
+        probeMvc().perform(get("/api/events/42"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(AnyPathProbeController.BODY));
+    }
+
+    @Test
     void getMedia_isReachableWithoutToken() throws Exception {
         mockMvc.perform(get(MediaProbeController.PATH))
                 .andExpect(status().isOk())
@@ -134,6 +180,43 @@ class SecurityConfigTest {
         mockMvc.perform(delete("/api/events/1/images/2")
                         .header("Authorization", "Bearer " + token(Role.VENUE, "venue@example.com")))
                 .andExpect(status().isNotFound());
+    }
+
+    /**
+     * The venue surface diwakae-venue is about to add: profile read/update, image upload and image
+     * delete. Every one of them must be VENUE-only, so the whole surface is exercised rather than
+     * just {@code GET /api/venues/me}.
+     */
+    static Stream<Arguments> venueRequests() {
+        return Stream.of(
+                arguments(HttpMethod.GET, "/api/venues/me"),
+                arguments(HttpMethod.PATCH, "/api/venues/me"),
+                arguments(HttpMethod.POST, "/api/venues/me/images"),
+                arguments(HttpMethod.DELETE, "/api/venues/me/images/3"));
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("venueRequests")
+    void venuesEndpoint_returns401WithoutToken(HttpMethod method, String path) throws Exception {
+        probeMvc().perform(request(method, path))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("venueRequests")
+    void venuesEndpoint_returns403ForNonVenueToken(HttpMethod method, String path) throws Exception {
+        probeMvc().perform(request(method, path)
+                        .header("Authorization", "Bearer " + token(Role.USER, "user@example.com")))
+                .andExpect(status().isForbidden());
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("venueRequests")
+    void venuesEndpoint_isReachableForVenueToken(HttpMethod method, String path) throws Exception {
+        probeMvc().perform(request(method, path)
+                        .header("Authorization", "Bearer " + token(Role.VENUE, "venue@example.com")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(AnyPathProbeController.BODY));
     }
 
     @Test
@@ -229,6 +312,36 @@ class SecurityConfigTest {
                 .andExpect(header().string("Access-Control-Allow-Headers", containsString("Authorization")));
     }
 
+    @Test
+    void corsPreflight_allowsPatchFromAllowedOrigin() throws Exception {
+        mockMvc.perform(options("/api/venues/me")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "PATCH")
+                        .header("Access-Control-Request-Headers", "Authorization, Content-Type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(header().string("Access-Control-Allow-Methods", containsString("PATCH")))
+                .andExpect(header().string("Access-Control-Allow-Headers", containsString("Content-Type")));
+    }
+
+    /**
+     * The real production security filter chain in front of a catch-all probe handler. A 200 proves
+     * the URL rule permits the exact method and path; a 401 or 403 proves it does not. The shared
+     * {@code mockMvc} above keeps exercising the real controllers; this one is used for endpoints
+     * that diwakae-auth and diwakae-venue have not implemented yet.
+     *
+     * <p>The filter is looked up as {@code springSecurityFilterChain}: that is the {@code Filter}
+     * bean Spring Security registers, while {@code SecurityConfig.securityFilterChain(...)} declares
+     * a {@code SecurityFilterChain} under a different name. The probe stays out of the application
+     * context on purpose — registering it there would give the shared {@code mockMvc} a handler for
+     * every unmapped path and hide real 404s from the rest of this class.
+     */
+    private MockMvc probeMvc() {
+        return MockMvcBuilders.standaloneSetup(new AnyPathProbeController())
+                .addFilters(context.getBean("springSecurityFilterChain", Filter.class))
+                .build();
+    }
+
     /**
      * Registers a test-only probe controller so method security can be asserted independently of
      * the endpoint annotations owned by other features. Nested {@code @TestConfiguration} is not
@@ -283,6 +396,24 @@ class SecurityConfigTest {
         @GetMapping(PATH)
         String media() {
             return "media-ok";
+        }
+    }
+
+    /**
+     * Stand-in handler for endpoints that are specified but not implemented yet. It is registered
+     * only in the standalone MockMvc built by {@link #probeMvc()}, so it never joins the
+     * application's handler mappings and cannot collide with the real controllers once
+     * diwakae-auth and diwakae-venue add them.
+     */
+    @RestController
+    static class AnyPathProbeController {
+
+        static final String BODY = "probe-ok";
+
+        @RequestMapping(value = "/**",
+                method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PATCH, RequestMethod.DELETE})
+        String probe() {
+            return BODY;
         }
     }
 }

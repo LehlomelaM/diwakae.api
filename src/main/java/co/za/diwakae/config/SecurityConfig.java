@@ -32,11 +32,19 @@ public class SecurityConfig {
                 .headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // register, login, and the MVP2 verify/resend endpoints all live in the
+                        // public auth namespace; unverified accounts are rejected by the service,
+                        // never by a filter-chain rule.
                         .requestMatchers("/api/auth/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/events").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/events/filters").permitAll()
+                        // Single-event detail, needed by direct links and the venue edit form.
+                        // One path segment only: the nested image paths stay under their own rules.
+                        .requestMatchers(HttpMethod.GET, "/api/events/*").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/cities").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/genres").permitAll()
+                        // Public contact form; abuse is limited by the nginx limit_req zone.
+                        .requestMatchers(HttpMethod.POST, "/api/contact").permitAll()
                         // Event images are written by the app in dev and by nginx in prod; the
                         // public media URL is not an API endpoint and needs no token.
                         .requestMatchers(HttpMethod.GET, "/media/**").permitAll()
@@ -45,6 +53,11 @@ public class SecurityConfig {
                         // caller is a VENUE.
                         .requestMatchers(HttpMethod.POST, "/api/events/*/images").hasRole("VENUE")
                         .requestMatchers(HttpMethod.DELETE, "/api/events/*/images/*").hasRole("VENUE")
+                        // Every venue endpoint (profile, own-events list, image upload/delete) is
+                        // VENUE-only. hasRole("VENUE") is correct here, not hasAuthority("VENUE"):
+                        // JwtAuthenticationFilter grants the authority from Role.getAuthority(),
+                        // which returns "ROLE_VENUE", and hasRole prefixes ROLE_ for us.
+                        .requestMatchers("/api/venues/**").hasRole("VENUE")
                         .requestMatchers("/h2-console/**").permitAll()
                         // Public liveness probe for nginx/uptime monitoring; only the health
                         // endpoint is exposed (management.endpoints.web.exposure.include).
@@ -96,7 +109,7 @@ public class SecurityConfig {
         if (!allowedOriginPatterns.isEmpty()) {
             configuration.setAllowedOriginPatterns(allowedOriginPatterns);
         }
-        configuration.setAllowedMethods(List.of("GET", "POST", "DELETE"));
+        configuration.setAllowedMethods(List.of("GET", "POST", "PATCH", "DELETE"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type"));
         // Origins are explicit allow-list entries, so we must not send credentials; never
         // combine allowCredentials(true) with a wildcard origin.
