@@ -1024,7 +1024,8 @@ class EventControllerIntegrationTest {
         mockMvc.perform(get("/api/events?page=-1&size=10"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400))
-                .andExpect(jsonPath("$.message").value(containsString("page must be 0 or greater")));
+                .andExpect(jsonPath("$.message").value(containsString("page must be 0 or greater")))
+                .andDo(document("events-list-invalid-page", responseFields(ERROR_RESPONSE)));
     }
 
     @Test

@@ -11,6 +11,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.restdocs.RestDocumentationContextProvider;
 import org.springframework.restdocs.RestDocumentationExtension;
+import org.springframework.restdocs.payload.FieldDescriptor;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -50,9 +51,19 @@ class ContactControllerIntegrationTest {
              "email":"nomsa@example.com",
              "message":"I would like to ask about listing a venue."}""";
 
+    private static final int RATE_LIMIT_MAX_REQUESTS = 1000;
+
+    private static final FieldDescriptor[] ERROR_RESPONSE = new FieldDescriptor[] {
+            fieldWithPath("timestamp").description("ISO 8601 instant the error occurred"),
+            fieldWithPath("status").description("HTTP status code"),
+            fieldWithPath("error").description("HTTP reason phrase"),
+            fieldWithPath("message").description("Human-readable detail")
+    };
+
     @DynamicPropertySource
     static void contactProperties(DynamicPropertyRegistry registry) {
-        registry.add("app.contact.rate-limit.max-requests", () -> "1000");
+        registry.add("app.contact.rate-limit.max-requests",
+                () -> Integer.toString(RATE_LIMIT_MAX_REQUESTS));
         registry.add("app.contact.rate-limit.window-seconds", () -> "3600");
     }
 
@@ -61,6 +72,9 @@ class ContactControllerIntegrationTest {
 
     @Autowired
     private ContactMessageRepository contactMessageRepository;
+
+    @Autowired
+    private ContactRateLimiter rateLimiter;
 
     @MockitoSpyBean
     private MailService mailService;
@@ -133,7 +147,8 @@ class ContactControllerIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value(containsString("category")));
+                .andExpect(jsonPath("$.message").value(containsString("category")))
+                .andDo(document("contact-invalid-category", responseFields(ERROR_RESPONSE)));
 
         assertThat(contactMessageRepository.count()).isZero();
     }
@@ -206,7 +221,30 @@ class ContactControllerIntegrationTest {
         mockMvc.perform(post("/api/contact")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
-                .andExpect(status().isContentTooLarge());
+                .andExpect(status().isContentTooLarge())
+                .andDo(document("contact-body-too-large", responseFields(ERROR_RESPONSE)));
+
+        assertThat(contactMessageRepository.count()).isZero();
+    }
+
+    @Test
+    void submit_rejectsARequestOverThePerIpRateLimitWith429() throws Exception {
+        String clientIp = "198.51.100.23";
+        for (int attempt = 0; attempt < RATE_LIMIT_MAX_REQUESTS; attempt++) {
+            assertThat(rateLimiter.tryAcquire(clientIp)).isTrue();
+        }
+
+        mockMvc.perform(post("/api/contact")
+                        .with(request -> {
+                            request.setRemoteAddr(clientIp);
+                            return request;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(VALID_BODY))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.message")
+                        .value(containsString("Too many contact submissions")))
+                .andDo(document("contact-rate-limited", responseFields(ERROR_RESPONSE)));
 
         assertThat(contactMessageRepository.count()).isZero();
     }
