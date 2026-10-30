@@ -13,7 +13,7 @@ import co.za.diwakae.common.ErrorMessages;
  * <p>The message is fixed and reveals nothing beyond the 403 itself: it names no address, no token
  * and no stored value.
  */
-public class EmailNotVerifiedException extends RuntimeException {
+public class EmailNotVerifiedException extends ForbiddenActionException {
 
     public EmailNotVerifiedException() {
         super(ErrorMessages.EMAIL_NOT_VERIFIED);

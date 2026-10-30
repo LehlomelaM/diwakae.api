@@ -14,6 +14,14 @@ public final class ErrorMessages {
     public static final String MALFORMED_MULTIPART_REQUEST = "Malformed multipart request";
     public static final String INTERNAL_SERVER_ERROR = "Internal server error";
     public static final String NOT_FOUND = "Not found";
+    public static final String RESOURCE_NOT_FOUND = "Resource not found";
+    public static final String FORBIDDEN_ACTION = "Forbidden";
+    public static final String CONFLICT = "Conflict";
+    public static final String INVALID_REQUEST = "Invalid request";
+    public static final String RATE_LIMIT_EXCEEDED = "Too many requests";
+    public static final String PAYLOAD_TOO_LARGE = "Request body exceeds the maximum allowed size";
+    public static final String AUTHENTICATION_REQUIRED = "Authentication required";
+    public static final String STORAGE_ERROR = "Storage operation failed";
     public static final String METHOD_NOT_ALLOWED = "Method not allowed";
     public static final String NOT_ACCEPTABLE = "Not acceptable";
 
