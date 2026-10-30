@@ -6,7 +6,7 @@ Stack chosen for MVP1 (Event Board). Backend in this directory (`diwakae`), fron
 
 | Tech | Version | Notes |
 |---|---|---|
-| Java (Temurin/JDK) | 21 LTS | Already installed on this machine at `/home/guest/Downloads/java/jdk-21.0.12.1+1`; `JAVA_HOME` set, `java`/`javac` on PATH. Used because it is the installed version and matches the Gradle toolchain (21). |
+| Java (Temurin/JDK) | 21 LTS | Required and must be installed first: on Ubuntu 26.04, `sudo apt install openjdk-21-jdk` (21.0.12.1). Matches the Gradle toolchain (21). `./gradlew` needs `java` on `PATH` or `JAVA_HOME` set; it downloads Gradle 9.7.1 itself on first run. |
 | Spring Boot | 4.1.1 | Web, Data JPA, Security, Validation starters. |
 | Gradle | 9.7.1 | Run via the wrapper (`./gradlew`), no system Gradle needed. |
 | PostgreSQL driver | runtime | `runtimeOnly` driver used by the live production profile (server: PostgreSQL 18.6). |
@@ -21,7 +21,7 @@ Stack chosen for MVP1 (Event Board). Backend in this directory (`diwakae`), fron
 
 | Tech | Notes |
 |---|---|
-| Node.js | 22 LTS — downloaded and extracted to `~/Downloads/node/`, added to `PATH`. |
+| Node.js | 22 LTS — needed for this frontend only, never for the backend. `sudo apt install nodejs` (22.22.1) or nodejs.org. Scripts call `node node_modules/...`, so no global Vite or `npx` is needed. |
 | Vite | Build tool + dev server (see note below). |
 | React | UI library. |
 | react-router-dom | Client-side routing. |

@@ -391,7 +391,8 @@ Detail: [diagrams/frontend.md](diagrams/frontend.md).
   before expiry; rotating `app.jwt.secret` invalidates all tokens
   (`application.properties:12-16`).
 - **H2 in dev, PostgreSQL 18.6 in prod.** Chosen because Postgres/Docker were unavailable in the
-  dev environment; H2 needs zero setup and still exercises JPA (`TECHNOLOGIES.md:28-30`).
+  dev environment; H2 needs zero setup and still exercises JPA (`TECHNOLOGIES.md`, "Decision: H2
+  for development").
   Trade-off: dialect differences and different `ddl-auto` behaviour between profiles. PostgreSQL
   18.6 now runs in production on the same VPS as the API (`src/docs/deployment.md:189-218`).
 - **Flyway migrations in prod, Hibernate-generated schema in dev.** Flyway applies
@@ -463,9 +464,9 @@ items. Reported, not fixed.
   confirm or change before executing" and Phase 0 says the repo changes are a mandatory pre-flight
   (`src/docs/deployment.md:71-80,427-436`), while the deployment they describe is now live. It
   remains the canonical ops source.
-- **Duplicated technology docs.** Root `TECHNOLOGIES.md` and `src/docs/TECHNOLOGIES.md` overlap
-  (both now include the live PostgreSQL/Flyway setup); the frontend has its own
-  `diwakae.ui/docs/TECHNOLOGIES.md`. The root file's frontend table omits exact versions.
+- **Duplicated technology docs — resolved.** The root `TECHNOLOGIES.md` duplicate was deleted;
+  `src/docs/TECHNOLOGIES.md` is now the single backend stack doc, and the frontend keeps its own
+  `diwakae.ui/docs/TECHNOLOGIES.md`.
 - **Database backups are not installed yet — TODO.** The daily `pg_dump -Fc` cron with 14-day
   retention is documented in `src/docs/deployment.md` Phase 4 (`src/docs/deployment.md:208-218`),
   but the go-live checklist item is still unchecked (`src/docs/deployment.md:388`). Neither the
@@ -474,9 +475,9 @@ items. Reported, not fixed.
 
 ## Verification
 
-- Mermaid source validated with the local validator script:
-  `node /home/guest/.config/opencode/scripts/validate-mermaid.mjs src/docs/architecture` →
-  `checked 16 diagram(s), 0 failed`.
+- Mermaid source validated with a local validator script that lives outside the repository (in the
+  maintainer's opencode config): `node <opencode-config>/scripts/validate-mermaid.mjs
+  src/docs/architecture` → `checked 16 diagram(s), 0 failed`.
 - Last verified against backend commit `b41c340` (branch `master`, 2026-10-17); the
   `src/docs/architecture/` files were committed in `3c702af`. The deployment is live and production
   PostgreSQL 18.6 was confirmed on 2026-10-17. The PostgreSQL 18.6 note in `src/docs/deployment.md`

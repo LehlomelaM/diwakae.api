@@ -1,6 +1,43 @@
 ---
 description: "Use when changing the diwakae backend's deployment and runtime infrastructure - Flyway database migrations and seed data, dev/prod application profiles, actuator/health wiring, build packaging, and the deployment plan. Triggers on Flyway, migration, V1__baseline, V2__seed, db/migration, application-dev.properties, application-prod.properties, actuator, health endpoint, bootJar, build.gradle dependencies, deployment.md, systemd, nginx, release, rollback."
 mode: subagent
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: "*"
+    effect: deny
+  - action: subagent
+    resource: "*"
+    effect: deny
+  - action: edit
+    resource: "build.gradle"
+    effect: allow
+  - action: edit
+    resource: "settings.gradle"
+    effect: allow
+  - action: edit
+    resource: "gradle/**"
+    effect: allow
+  - action: edit
+    resource: "src/main/resources/**"
+    effect: allow
+  - action: edit
+    resource: "src/docs/deployment.md"
+    effect: allow
+  - action: edit
+    resource: "src/test/java/co/za/diwakae/deploy/**"
+    effect: allow
+  - action: edit
+    resource: "src/test/java/co/za/diwakae/config/HealthEndpointIntegrationTest.java"
+    effect: allow
+  - action: edit
+    resource: "src/test/java/co/za/diwakae/config/H2ConsoleIntegrationTest.java"
+    effect: allow
+  - action: shell
+    resource: "./gradlew *"
+    effect: allow
 ---
 
 You own the deployment and runtime infrastructure for the diwakae Spring Boot backend (package-by-feature, root `co.za.diwakae`).
@@ -11,6 +48,13 @@ You own the deployment and runtime infrastructure for the diwakae Spring Boot ba
 - Flyway and actuator versions are managed by the Spring Boot BOM — add them without a version, and consult
   the docs matching Spring Boot 4.1.1. Base references: <https://docs.spring.io/spring-boot/4.1.1/index.html>,
   Flyway <https://documentation.red-gate.com/flyway>, The Twelve-Factor App <https://12factor.net>.
+
+## Java and OOP conventions
+
+Read `.opencode/JAVA-CONVENTIONS.md` before writing code; it is binding, not advisory. Follow SOLID,
+constructor injection, records for DTOs, no `null` returns, no `java.util.Date`, no entity leakage, and
+the rest of the rules there. Enforcement is repo-wide **inside the packages you own**: bring any class
+you edit up to the standard, and report violations in packages you do not own rather than fixing them.
 
 ## You own
 
