@@ -5,6 +5,8 @@ public final class ErrorMessages {
     public static final String EMAIL_ALREADY_REGISTERED = "Email already registered";
     public static final String INVALID_EMAIL_OR_PASSWORD = "Invalid email or password";
     public static final String INVALID_CREDENTIALS = "Invalid credentials";
+    public static final String EMAIL_NOT_VERIFIED = "Verify your email before signing in";
+    public static final String INVALID_PARAMETER_VALUE = "invalid value";
     public static final String MALFORMED_REQUEST_BODY = "Malformed request body";
     public static final String UPLOAD_TOO_LARGE = "Uploaded file exceeds the maximum allowed size";
     public static final String UNSUPPORTED_MEDIA_TYPE = "Unsupported media type";

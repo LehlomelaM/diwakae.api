@@ -14,6 +14,7 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
@@ -44,6 +45,18 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BadCredentialsException.class)
     public ResponseEntity<ErrorResponse> handleBadCredentials() {
         return build(HttpStatus.UNAUTHORIZED, ErrorMessages.INVALID_CREDENTIALS);
+    }
+
+    @ExceptionHandler(EmailNotVerifiedException.class)
+    public ResponseEntity<ErrorResponse> handleEmailNotVerified() {
+        return build(HttpStatus.FORBIDDEN, ErrorMessages.EMAIL_NOT_VERIFIED);
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ErrorResponse> handleArgumentTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        // A path/query value that cannot be bound (for example a non-numeric id) is a client error,
+        // not a server error. The offending value is deliberately not echoed back.
+        return build(HttpStatus.BAD_REQUEST, ex.getName() + ": " + ErrorMessages.INVALID_PARAMETER_VALUE);
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)

@@ -2,7 +2,10 @@ package co.za.diwakae.common.exception;
 
 import co.za.diwakae.common.ErrorMessages;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -18,6 +21,9 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -34,6 +40,7 @@ import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.docu
 import static org.springframework.restdocs.payload.PayloadDocumentation.fieldWithPath;
 import static org.springframework.restdocs.payload.PayloadDocumentation.responseFields;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -91,6 +98,82 @@ class GlobalExceptionHandlerTest {
                 .andExpect(jsonPath("$.status").value(401))
                 .andExpect(jsonPath("$.error").value("Unauthorized"))
                 .andExpect(jsonPath("$.message").value(ErrorMessages.INVALID_CREDENTIALS));
+    }
+
+    @Test
+    void emailNotVerified_mapsTo403WithSafeMessage() throws Exception {
+        mockMvc.perform(post("/test/email-not-verified"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.error").value("Forbidden"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.EMAIL_NOT_VERIFIED))
+                .andDo(document("errors-email-not-verified", responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
+    void malformedPathVariable_mapsTo400WithoutEchoingTheValue() throws Exception {
+        mockMvc.perform(get("/test/events/not-a-number"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value("eventId: " + ErrorMessages.INVALID_PARAMETER_VALUE))
+                .andExpect(content().string(not(containsString("not-a-number"))));
+    }
+
+    @Test
+    void patchValidationError_keepsFieldErrorShape() throws Exception {
+        mockMvc.perform(patch("/test/venue-profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"venueName\":\" \",\"phone\":\"\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value(containsString("venueName: must not be blank")))
+                .andExpect(jsonPath("$.message").value(containsString("phone: must be a valid phone number")));
+    }
+
+    @Test
+    void contactRequestWithMissingCategory_keepsFieldErrorShape() throws Exception {
+        mockMvc.perform(post("/test/contact")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"A Client\",\"email\":\"client@example.com\",\"message\":\"Hi\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value(containsString("category: must be one of the allowed categories")));
+    }
+
+    @Test
+    void contactRequestWithUnknownCategory_mapsTo400StandardShape() throws Exception {
+        mockMvc.perform(post("/test/contact")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"category\":\"NOT_A_CATEGORY\",\"name\":\"A Client\","
+                                + "\"email\":\"client@example.com\",\"message\":\"Hi\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.MALFORMED_REQUEST_BODY));
+    }
+
+    @Test
+    void contactRequestWithOverlongMessage_keepsFieldErrorShape() throws Exception {
+        String overlongMessage = "x".repeat(2001);
+        mockMvc.perform(post("/test/contact")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"category":"QUERY","name":"A Client","email":"client@example.com","message":"%s"}
+                                """.formatted(overlongMessage)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message")
+                        .value(containsString("message: must be at most 2000 characters")));
     }
 
     @Test
@@ -230,6 +313,26 @@ class GlobalExceptionHandlerTest {
             throw new BadCredentialsException("Invalid credentials");
         }
 
+        @PostMapping("/test/email-not-verified")
+        void emailNotVerified() {
+            throw new EmailNotVerifiedException();
+        }
+
+        @GetMapping("/test/events/{eventId}")
+        void eventById(@PathVariable Long eventId) {
+            // never reached: the path value cannot be bound to a Long
+        }
+
+        @PatchMapping("/test/venue-profile")
+        void patchVenueProfile(@Valid @RequestBody VenueProfilePatch payload) {
+            // never reached for invalid payloads
+        }
+
+        @PostMapping("/test/contact")
+        void contact(@Valid @RequestBody ContactPayload payload) {
+            // never reached for invalid payloads
+        }
+
         @PostMapping("/test/max-upload-size")
         void maxUploadSize() {
             throw new MaxUploadSizeExceededException(1024L);
@@ -282,5 +385,24 @@ class GlobalExceptionHandlerTest {
     }
 
     record Payload(@NotBlank(message = "must not be blank") String name) {
+    }
+
+    record VenueProfilePatch(
+            @NotBlank(message = "must not be blank") String venueName,
+            @NotBlank(message = "must be a valid phone number") String phone) {
+    }
+
+    enum ContactCategory {
+        COMPLAINT,
+        IMPROVEMENT,
+        QUERY
+    }
+
+    record ContactPayload(
+            @NotNull(message = "must be one of the allowed categories") ContactCategory category,
+            @NotBlank(message = "must not be blank") String name,
+            @Email(message = "must be a well-formed email address") String email,
+            @NotBlank(message = "must not be blank")
+            @Size(max = 2000, message = "must be at most 2000 characters") String message) {
     }
 }
