@@ -1,5 +1,7 @@
 package co.za.diwakae.contact;
 
+import co.za.diwakae.common.exception.InvalidRequestException;
+import co.za.diwakae.common.exception.RateLimitExceededException;
 import co.za.diwakae.contact.dto.ContactRequest;
 import co.za.diwakae.contact.dto.ContactResponse;
 import co.za.diwakae.mail.MailService;
@@ -9,8 +11,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -104,9 +104,8 @@ class ContactServiceTest {
     @Test
     void submit_rejectsAnUnknownCategoryBeforePersisting() {
         assertThatThrownBy(() -> contactService.submit(request("NOT_A_CATEGORY"), CLIENT_IP))
-                .isInstanceOfSatisfying(ResponseStatusException.class, ex ->
-                        assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST))
-                .hasMessageContaining("category");
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("category: must be one of");
 
         verify(contactMessageRepository, never()).save(any());
         verify(mailService, never()).sendSiteNotification(anyString(), anyString());
@@ -117,8 +116,8 @@ class ContactServiceTest {
         given(rateLimiter.tryAcquire(CLIENT_IP)).willReturn(false);
 
         assertThatThrownBy(() -> contactService.submit(request("QUERY"), CLIENT_IP))
-                .isInstanceOfSatisfying(ResponseStatusException.class, ex ->
-                        assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+                .isInstanceOf(RateLimitExceededException.class)
+                .hasMessage("Too many contact submissions; try again later");
 
         verify(contactMessageRepository, never()).save(any());
     }

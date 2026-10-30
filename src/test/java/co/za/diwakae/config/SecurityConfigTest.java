@@ -183,6 +183,41 @@ class SecurityConfigTest {
     }
 
     /**
+     * Single-event edit and delete. The URL rule must prove the caller is a VENUE before the
+     * controller's {@code @PreAuthorize} is reached; ownership (this event belongs to this venue)
+     * stays in EventService and is not a security-layer concern.
+     */
+    static Stream<Arguments> eventMutationRequests() {
+        return Stream.of(
+                arguments(HttpMethod.PATCH, "/api/events/1"),
+                arguments(HttpMethod.DELETE, "/api/events/1"));
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("eventMutationRequests")
+    void eventMutation_returns401WithoutToken(HttpMethod method, String path) throws Exception {
+        probeMvc().perform(request(method, path))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("eventMutationRequests")
+    void eventMutation_returns403ForNonVenueToken(HttpMethod method, String path) throws Exception {
+        probeMvc().perform(request(method, path)
+                        .header("Authorization", "Bearer " + token(Role.USER, "user@example.com")))
+                .andExpect(status().isForbidden());
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("eventMutationRequests")
+    void eventMutation_isReachableForVenueToken(HttpMethod method, String path) throws Exception {
+        probeMvc().perform(request(method, path)
+                        .header("Authorization", "Bearer " + token(Role.VENUE, "venue@example.com")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(AnyPathProbeController.BODY));
+    }
+
+    /**
      * The venue surface diwakae-venue is about to add: profile read/update, image upload and image
      * delete. Every one of them must be VENUE-only, so the whole surface is exercised rather than
      * just {@code GET /api/venues/me}.

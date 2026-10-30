@@ -8,7 +8,9 @@ import co.za.diwakae.auth.dto.RegisterRequest;
 import co.za.diwakae.auth.dto.ResendVerificationRequest;
 import co.za.diwakae.auth.dto.VerifyRequest;
 import co.za.diwakae.common.ErrorMessages;
+import co.za.diwakae.common.exception.ConflictException;
 import co.za.diwakae.common.exception.EmailNotVerifiedException;
+import co.za.diwakae.common.exception.InvalidRequestException;
 import co.za.diwakae.mail.MailService;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
@@ -17,12 +19,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 import java.util.Locale;
@@ -129,7 +129,7 @@ public class AuthService {
     private void rejectDuplicateEmail(String email) {
         if (userRepository.existsByEmail(email)) {
             log.warn("Registration attempt for already-registered email {}", email);
-            throw new ResponseStatusException(HttpStatus.CONFLICT, ErrorMessages.EMAIL_ALREADY_REGISTERED);
+            throw new ConflictException(ErrorMessages.EMAIL_ALREADY_REGISTERED);
         }
     }
 
@@ -146,7 +146,7 @@ public class AuthService {
         } catch (DataIntegrityViolationException e) {
             // Lost a race between the existsByEmail check and the insert: the unique index rejected it.
             log.warn("Registration attempt for email {} lost a race; unique constraint rejected it", email);
-            throw new ResponseStatusException(HttpStatus.CONFLICT, ErrorMessages.EMAIL_ALREADY_REGISTERED, e);
+            throw new ConflictException(ErrorMessages.EMAIL_ALREADY_REGISTERED, e);
         }
     }
 
@@ -164,8 +164,8 @@ public class AuthService {
         return new BadCredentialsException(ErrorMessages.INVALID_EMAIL_OR_PASSWORD);
     }
 
-    private static ResponseStatusException invalidVerificationToken() {
-        return new ResponseStatusException(HttpStatus.BAD_REQUEST, INVALID_VERIFICATION_TOKEN_MESSAGE);
+    private static InvalidRequestException invalidVerificationToken() {
+        return new InvalidRequestException(INVALID_VERIFICATION_TOKEN_MESSAGE);
     }
 
     private static String stripTrailingSlash(String url) {

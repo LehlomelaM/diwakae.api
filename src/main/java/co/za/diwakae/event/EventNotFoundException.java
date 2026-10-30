@@ -1,5 +1,7 @@
 package co.za.diwakae.event;
 
+import co.za.diwakae.common.exception.ResourceNotFoundException;
+
 /**
  * No event exists for the requested id, or the caller must not be told that it exists.
  *
@@ -8,7 +10,7 @@ package co.za.diwakae.event;
  * through {@link EventForbiddenException}, because that behaviour predates this rule and is part of
  * the documented image contract.</p>
  */
-public class EventNotFoundException extends RuntimeException {
+public class EventNotFoundException extends ResourceNotFoundException {
 
     public EventNotFoundException() {
         super("Event not found");

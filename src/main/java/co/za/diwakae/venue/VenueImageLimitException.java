@@ -1,12 +1,11 @@
 package co.za.diwakae.venue;
 
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
+import co.za.diwakae.common.exception.ConflictException;
 
 /** A fourth image was uploaded; a venue profile may hold at most three. */
-public class VenueImageLimitException extends ResponseStatusException {
+public class VenueImageLimitException extends ConflictException {
 
     public VenueImageLimitException(String reason) {
-        super(HttpStatus.CONFLICT, reason);
+        super(reason);
     }
 }

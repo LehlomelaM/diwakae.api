@@ -8,7 +8,9 @@ import co.za.diwakae.auth.dto.RegisterRequest;
 import co.za.diwakae.auth.dto.ResendVerificationRequest;
 import co.za.diwakae.auth.dto.VerifyRequest;
 import co.za.diwakae.common.ErrorMessages;
+import co.za.diwakae.common.exception.ConflictException;
 import co.za.diwakae.common.exception.EmailNotVerifiedException;
+import co.za.diwakae.common.exception.InvalidRequestException;
 import co.za.diwakae.mail.MailService;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
@@ -24,7 +26,6 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.mail.MailSendException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -213,10 +214,8 @@ class AuthServiceTest {
         given(userRepository.existsByEmail(EMAIL)).willReturn(true);
 
         assertThatThrownBy(() -> authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME)))
-                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
-                    assertThat(ex.getStatusCode().value()).isEqualTo(409);
-                    assertThat(ex.getReason()).isEqualTo(ErrorMessages.EMAIL_ALREADY_REGISTERED);
-                });
+                .isInstanceOfSatisfying(ConflictException.class, ex ->
+                        assertThat(ex.getMessage()).isEqualTo(ErrorMessages.EMAIL_ALREADY_REGISTERED));
 
         verify(passwordEncoder, never()).encode(anyString());
         verify(userRepository, never()).save(any(User.class));
@@ -233,9 +232,8 @@ class AuthServiceTest {
         given(userRepository.save(any(User.class))).willThrow(uniqueViolation);
 
         assertThatThrownBy(() -> authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME)))
-                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
-                    assertThat(ex.getStatusCode().value()).isEqualTo(409);
-                    assertThat(ex.getReason()).isEqualTo(ErrorMessages.EMAIL_ALREADY_REGISTERED);
+                .isInstanceOfSatisfying(ConflictException.class, ex -> {
+                    assertThat(ex.getMessage()).isEqualTo(ErrorMessages.EMAIL_ALREADY_REGISTERED);
                     assertThat(ex.getCause()).isSameAs(uniqueViolation);
                 });
 
@@ -308,10 +306,8 @@ class AuthServiceTest {
         given(verificationTokenService.consume(RAW_TOKEN)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> authService.verify(new VerifyRequest(RAW_TOKEN)))
-                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
-                    assertThat(ex.getStatusCode().value()).isEqualTo(400);
-                    assertThat(ex.getReason()).isEqualTo("Invalid or expired verification token");
-                });
+                .isInstanceOfSatisfying(InvalidRequestException.class, ex ->
+                        assertThat(ex.getMessage()).isEqualTo("Invalid or expired verification token"));
 
         verify(userRepository, never()).findById(any());
         verify(jwtService, never()).generateToken(any(User.class));
@@ -324,7 +320,7 @@ class AuthServiceTest {
         given(userRepository.findById(USER_ID)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> authService.verify(new VerifyRequest(RAW_TOKEN)))
-                .isInstanceOf(ResponseStatusException.class);
+                .isInstanceOf(InvalidRequestException.class);
 
         verify(jwtService, never()).generateToken(any(User.class));
     }

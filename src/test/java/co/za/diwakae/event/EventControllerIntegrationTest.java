@@ -3,6 +3,7 @@ package co.za.diwakae.event;
 import co.za.diwakae.auth.JwtService;
 import co.za.diwakae.city.City;
 import co.za.diwakae.city.CityRepository;
+import co.za.diwakae.event.image.ImageNamespace;
 import co.za.diwakae.event.image.ImageStorage;
 import co.za.diwakae.event.image.MediaStorageException;
 import co.za.diwakae.genre.Genre;
@@ -52,6 +53,9 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.document;
@@ -749,6 +753,23 @@ class EventControllerIntegrationTest {
                         .file(imagePart("this is not an image".getBytes(), MediaType.IMAGE_JPEG_VALUE))
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
                 .andExpect(status().isBadRequest());
+
+        assertThat(eventImageRepository.count()).isZero();
+    }
+
+    @Test
+    void uploadImage_returns500WithoutInternalDetailWhenStorageFails() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        doThrow(new MediaStorageException("disk unavailable at /srv/secret", new IOException("boom")))
+                .when(imageStorage).store(any(ImageNamespace.class), anyLong(), anyList());
+
+        mockMvc.perform(multipart("/api/events/{eventId}/images", saved.getId())
+                        .file(imagePart(jpegImage(600, 400), MediaType.IMAGE_JPEG_VALUE))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.error").value("Internal Server Error"))
+                .andExpect(jsonPath("$.message").value("Internal server error"));
 
         assertThat(eventImageRepository.count()).isZero();
     }

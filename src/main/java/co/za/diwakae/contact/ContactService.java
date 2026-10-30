@@ -1,14 +1,14 @@
 package co.za.diwakae.contact;
 
+import co.za.diwakae.common.exception.InvalidRequestException;
+import co.za.diwakae.common.exception.RateLimitExceededException;
 import co.za.diwakae.contact.dto.ContactRequest;
 import co.za.diwakae.contact.dto.ContactResponse;
 import co.za.diwakae.mail.MailService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 
@@ -64,14 +64,12 @@ public class ContactService {
     }
 
     /**
-     * Both throws below are temporary {@link ResponseStatusException}s until {@code diwakae-common}
-     * owns contact-specific exception mappings. They still go through the shared error handler, so
-     * the body is the standard {@code ErrorResponse}.
+     * Both throws below are mapped by {@code GlobalExceptionHandler}, so the body is the standard
+     * {@code ErrorResponse}: {@code 429} for the limiter, {@code 400} for a bad category.
      */
     private void requireWithinRateLimit(String clientKey) {
         if (!rateLimiter.tryAcquire(clientKey)) {
-            throw new ResponseStatusException(
-                    HttpStatus.TOO_MANY_REQUESTS,
+            throw new RateLimitExceededException(
                     "Too many contact submissions; try again later");
         }
     }
@@ -80,7 +78,7 @@ public class ContactService {
         try {
             return ContactCategory.parse(value);
         } catch (IllegalArgumentException ex) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage(), ex);
+            throw new InvalidRequestException(ex.getMessage(), ex);
         }
     }
 

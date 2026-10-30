@@ -1,11 +1,10 @@
 package co.za.diwakae.contact;
 
+import co.za.diwakae.common.exception.PayloadTooLargeException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
-import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 /**
@@ -31,8 +30,7 @@ public class ContactRequestSizeInterceptor implements HandlerInterceptor {
                              Object handler) {
         long declaredLength = request.getContentLengthLong();
         if (declaredLength > maxRequestBytes) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONTENT_TOO_LARGE,
+            throw new PayloadTooLargeException(
                     "Request body exceeds the maximum allowed size");
         }
         return true;

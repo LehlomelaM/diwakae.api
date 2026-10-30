@@ -53,6 +53,12 @@ public class SecurityConfig {
                         // caller is a VENUE.
                         .requestMatchers(HttpMethod.POST, "/api/events/*/images").hasRole("VENUE")
                         .requestMatchers(HttpMethod.DELETE, "/api/events/*/images/*").hasRole("VENUE")
+                        // Single-event edit and delete. These only prove the caller is a VENUE; that
+                        // the event belongs to this venue is an EventService rule and stays there.
+                        // Both patterns are one path segment, so they cannot shadow the public
+                        // GET /api/events/* rule above or the image rules they follow.
+                        .requestMatchers(HttpMethod.PATCH, "/api/events/*").hasRole("VENUE")
+                        .requestMatchers(HttpMethod.DELETE, "/api/events/*").hasRole("VENUE")
                         // Every venue endpoint (profile, own-events list, image upload/delete) is
                         // VENUE-only. hasRole("VENUE") is correct here, not hasAuthority("VENUE"):
                         // JwtAuthenticationFilter grants the authority from Role.getAuthority(),

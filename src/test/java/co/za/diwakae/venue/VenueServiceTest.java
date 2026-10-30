@@ -1,5 +1,8 @@
 package co.za.diwakae.venue;
 
+import co.za.diwakae.common.exception.ConflictException;
+import co.za.diwakae.common.exception.InvalidRequestException;
+import co.za.diwakae.common.exception.ResourceNotFoundException;
 import co.za.diwakae.event.VenueSummary;
 import co.za.diwakae.event.image.ImageNamespace;
 import co.za.diwakae.event.image.ImageProcessor;
@@ -172,7 +175,8 @@ class VenueServiceTest {
         given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> venueService.getProfile(ACCOUNT_ID))
-                .isInstanceOf(VenueProfileNotFoundException.class);
+                .isInstanceOf(VenueProfileNotFoundException.class)
+                .isInstanceOf(ResourceNotFoundException.class);
     }
 
     // ------------------------------------------------------------- update
@@ -222,6 +226,7 @@ class VenueServiceTest {
                 ACCOUNT_ID,
                 new VenueProfileRequest("  ", null, null, null, null, null, null, null)))
                 .isInstanceOf(InvalidVenueProfileException.class)
+                .isInstanceOf(InvalidRequestException.class)
                 .hasMessageContaining("venueName");
     }
 
@@ -233,6 +238,7 @@ class VenueServiceTest {
                 ACCOUNT_ID,
                 new VenueProfileRequest(null, null, "x".repeat(65), null, null, null, null, null)))
                 .isInstanceOf(InvalidVenueProfileException.class)
+                .isInstanceOf(InvalidRequestException.class)
                 .hasMessageContaining("phone");
     }
 
@@ -243,7 +249,8 @@ class VenueServiceTest {
         assertThatThrownBy(() -> venueService.updateProfile(
                 ACCOUNT_ID,
                 new VenueProfileRequest("Renamed", null, null, null, null, null, null, null)))
-                .isInstanceOf(VenueProfileNotFoundException.class);
+                .isInstanceOf(VenueProfileNotFoundException.class)
+                .isInstanceOf(ResourceNotFoundException.class);
     }
 
     // ------------------------------------------------------------- images
@@ -297,6 +304,7 @@ class VenueServiceTest {
 
         assertThatThrownBy(() -> venueService.addImage(ACCOUNT_ID, null))
                 .isInstanceOf(VenueImageLimitException.class)
+                .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("at most 3 images");
 
         verify(imageProcessor, never()).process(any());
@@ -363,7 +371,8 @@ class VenueServiceTest {
         given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile));
 
         assertThatThrownBy(() -> venueService.deleteImage(ACCOUNT_ID, 8L))
-                .isInstanceOf(VenueImageNotFoundException.class);
+                .isInstanceOf(VenueImageNotFoundException.class)
+                .isInstanceOf(ResourceNotFoundException.class);
 
         verify(venueImageRepository, never()).delete(any(VenueImage.class));
         verify(imageStorage, never()).deleteAll(any());
@@ -374,7 +383,8 @@ class VenueServiceTest {
         given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> venueService.deleteImage(ACCOUNT_ID, 8L))
-                .isInstanceOf(VenueProfileNotFoundException.class);
+                .isInstanceOf(VenueProfileNotFoundException.class)
+                .isInstanceOf(ResourceNotFoundException.class);
     }
 
     // ---------------------------------------------------------- summaries

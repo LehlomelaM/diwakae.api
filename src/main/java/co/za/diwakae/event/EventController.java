@@ -64,9 +64,9 @@ public class EventController {
     }
 
     /**
-     * Partial update, owner only. The security chain has no URL rule for this method yet, so the
-     * role check lives here; ownership is enforced by the service and answers 404 for another
-     * venue's event.
+     * Partial update, owner only. The security chain requires the {@code VENUE} role for
+     * {@code PATCH /api/events/*}; {@code @PreAuthorize} repeats that check as defence in depth,
+     * and ownership is enforced in the service, which answers 404 for another venue's event.
      */
     @PatchMapping("/{eventId}")
     @PreAuthorize("hasRole('VENUE')")
@@ -78,9 +78,9 @@ public class EventController {
     }
 
     /**
-     * Hard delete, owner only. The security chain has no URL rule for this method yet, so the role
-     * check lives here; ownership is enforced by the service and answers 404 for another venue's
-     * event.
+     * Hard delete, owner only. The security chain requires the {@code VENUE} role for
+     * {@code DELETE /api/events/*}; {@code @PreAuthorize} repeats that check as defence in depth,
+     * and ownership is enforced in the service, which answers 404 for another venue's event.
      */
     @DeleteMapping("/{eventId}")
     @PreAuthorize("hasRole('VENUE')")

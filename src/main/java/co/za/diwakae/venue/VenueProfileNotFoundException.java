@@ -1,19 +1,16 @@
 package co.za.diwakae.venue;
 
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
+import co.za.diwakae.common.exception.ResourceNotFoundException;
 
 /**
  * No profile row exists for the authenticated account.
  *
- * <p>{@code co.za.diwakae.common.exception.GlobalExceptionHandler} has no venue domain mappings, and
- * this feature must not add an advice like the event feature did. Extending
- * {@link ResponseStatusException} lets the existing common handler map it with the right status
- * and message.</p>
+ * <p>Mapped to {@code 404} by {@code co.za.diwakae.common.exception.GlobalExceptionHandler} through
+ * the shared {@link ResourceNotFoundException} base type.</p>
  */
-public class VenueProfileNotFoundException extends ResponseStatusException {
+public class VenueProfileNotFoundException extends ResourceNotFoundException {
 
     public VenueProfileNotFoundException() {
-        super(HttpStatus.NOT_FOUND, "Venue profile not found");
+        super("Venue profile not found");
     }
 }
