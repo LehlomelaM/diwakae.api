@@ -2,8 +2,12 @@ package co.za.diwakae.auth;
 
 import co.za.diwakae.auth.dto.AuthResponse;
 import co.za.diwakae.auth.dto.LoginRequest;
+import co.za.diwakae.auth.dto.MessageResponse;
 import co.za.diwakae.auth.dto.RegisterRequest;
+import co.za.diwakae.auth.dto.ResendVerificationRequest;
+import co.za.diwakae.auth.dto.VerifyRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -21,8 +25,18 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    public ResponseEntity<AuthResponse> register(@Valid @RequestBody RegisterRequest request) {
-        return ResponseEntity.ok(authService.register(request));
+    public ResponseEntity<MessageResponse> register(@Valid @RequestBody RegisterRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(authService.register(request));
+    }
+
+    @PostMapping("/verify")
+    public ResponseEntity<AuthResponse> verify(@Valid @RequestBody VerifyRequest request) {
+        return ResponseEntity.ok(authService.verify(request));
+    }
+
+    @PostMapping("/resend")
+    public ResponseEntity<MessageResponse> resend(@Valid @RequestBody ResendVerificationRequest request) {
+        return ResponseEntity.accepted().body(authService.resend(request));
     }
 
     @PostMapping("/login")
