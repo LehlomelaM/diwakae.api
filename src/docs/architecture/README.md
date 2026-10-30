@@ -63,7 +63,8 @@ A partygoer opens the app and the feed loads:
    (`diwakae.ui/vite.config.js:8-10`).
 5. On the backend, `config/SecurityConfig.java:34-35` lets both public GETs through. Spring MVC
    routes to `event/EventController.getEvents` / `.getFilters`.
-6. `event/EventService.getEvents` clamps paging (size 1-50), sorts by `eventDate` ascending, and
+6. `event/EventService.getEvents` validates paging (`page >= 0` and `1 <= size <= 100`) and rejects
+   anything outside that range with `400`, sorts by `eventDate` ascending, and
    turns the `EventFilter` record into a JPA `PredicateSpecification`
    (`event/EventFilter.java:34-46`).
 7. `event/EventRepository.findAll` runs the query with an `@EntityGraph` for `venue` and `city`

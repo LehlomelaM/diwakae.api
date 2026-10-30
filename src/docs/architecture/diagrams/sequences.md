@@ -28,7 +28,7 @@ sequenceDiagram
     Filter->>Security: continue filter chain
     Security-->>EventCtl: GET /api/events is permitAll
     EventCtl->>EventSvc: getEvents(page, size, EventFilter)
-    EventSvc->>EventSvc: clamp page >= 0, size 1..50
+    EventSvc->>EventSvc: validate page >= 0 and size 1..100, else 400
     EventSvc->>Spec: toSpecification()
     Spec-->>EventSvc: city / genre / upcoming predicates
     EventSvc->>Repo: findAll(spec, PageRequest sorted by eventDate ASC)
