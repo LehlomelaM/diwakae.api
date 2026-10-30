@@ -28,7 +28,8 @@ class FlywayWiringTest {
             "db/migration/V4__event_images.sql",
             "db/migration/V5__venue_profiles.sql",
             "db/migration/V6__email_verification.sql",
-            "db/migration/V7__events_event_date_index.sql");
+            "db/migration/V7__events_event_date_index.sql",
+            "db/migration/V8__contact_messages.sql");
 
     @Test
     void flywayAutoConfiguration_isOnTheClasspath() {

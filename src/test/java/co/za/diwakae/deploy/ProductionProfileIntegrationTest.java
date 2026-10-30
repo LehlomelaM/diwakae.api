@@ -11,6 +11,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -38,10 +39,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Prod-parity integration test: boots the real {@code prod} profile against a throwaway
  * {@code postgres:18} container and proves the deployment wiring end to end — Flyway applies
- * V1..V7 before Hibernate {@code validate} runs, the migrated schema (including the event-image,
- * venue-profile and email-verification tables) serves the seeded reference data, actuator stays
- * public, the H2 console is off, CORS honours the configured origin, and role-protected event
- * creation persists.
+ * V1..V8 before Hibernate {@code validate} runs, the migrated schema (including the event-image,
+ * venue-profile, email-verification and contact-message tables) serves the seeded reference data,
+ * actuator stays public, the H2 console is off, CORS honours the configured origin, and
+ * role-protected event creation persists.
  *
  * <p>This is the test that would have caught the Boot 4 packaging bug where raw
  * {@code flyway-core} left Flyway auto-configuration inactive and prod failed on an empty schema.
@@ -75,6 +76,9 @@ class ProductionProfileIntegrationTest {
     @Autowired(required = false)
     private Flyway flyway;
 
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
     private MockMvc mockMvc;
 
     @DynamicPropertySource
@@ -98,14 +102,14 @@ class ProductionProfileIntegrationTest {
     }
 
     @Test
-    void flyway_hasAppliedAllSevenMigrations() {
+    void flyway_hasAppliedAllEightMigrations() {
         assertThat(flyway)
                 .as("Flyway auto-configuration must be active under the prod profile")
                 .isNotNull();
 
         Integer applied = jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM flyway_schema_history", Integer.class);
-        assertThat(applied).isEqualTo(7);
+        assertThat(applied).isEqualTo(8);
     }
 
     @Test
@@ -157,6 +161,34 @@ class ProductionProfileIntegrationTest {
                   AND indexname = 'idx_email_verification_tokens_user_id'
                 """, Integer.class);
         assertThat(tokenIndex).isEqualTo(1);
+    }
+
+    @Test
+    void contactMessagesSchema_matchesTheMigration() {
+        Integer columns = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'contact_messages'
+                """, Integer.class);
+        assertThat(columns).isEqualTo(8);
+
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT conname FROM pg_constraint WHERE conrelid = 'contact_messages'::regclass
+                """, String.class))
+                .contains("ck_contact_messages_category", "ck_contact_messages_status");
+
+        String deleteAction = jdbcTemplate.queryForObject("""
+                SELECT confdeltype::text FROM pg_constraint
+                WHERE conrelid = 'contact_messages'::regclass AND contype = 'f'
+                """, String.class);
+        assertThat(deleteAction).as("user_id FK must null out, never delete the message")
+                .isEqualTo("n");
+
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT indexname FROM pg_indexes
+                WHERE schemaname = 'public' AND tablename = 'contact_messages'
+                """, String.class))
+                .contains("idx_contact_messages_created_at", "idx_contact_messages_status",
+                        "idx_contact_messages_user_id");
     }
 
     @Test
@@ -232,8 +264,8 @@ class ProductionProfileIntegrationTest {
 
     @Test
     void eventCreation_enforcesRolesAndPersistsForVenue() throws Exception {
-        String userToken = register(USER_EMAIL, "USER", null);
-        String venueToken = register(VENUE_EMAIL, "VENUE", "Prod Venue");
+        String userToken = verifiedToken(USER_EMAIL, "USER", null);
+        String venueToken = verifiedToken(VENUE_EMAIL, "VENUE", "Prod Venue");
 
         Long cityId = firstId(getBody("/api/cities"));
         Long genreId = firstId(getBody("/api/genres"));
@@ -272,12 +304,22 @@ class ProductionProfileIntegrationTest {
                 .andExpect(jsonPath("$.content[0].cityId").value(cityId.intValue()));
     }
 
-    private String register(String email, String role, String name) throws Exception {
-        String nameField = (name == null) ? "" : ",\"name\":\"" + name + "\"";
-        String response = mockMvc.perform(post("/api/auth/register")
+    /**
+     * Seeds a verified account with SQL and logs in for its JWT. Registration alone cannot do this:
+     * since MVP2 it answers 201 with a message only, and the verification token is stored hashed
+     * (the raw value exists only in the mailed link). Inserting the row directly exercises the
+     * migrated {@code users} schema, including {@code verified_at}.
+     */
+    private String verifiedToken(String email, String role, String name) throws Exception {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        jdbcTemplate.update("""
+                INSERT INTO users (email, name, password_hash, role, created_at, verified_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, email, name, passwordEncoder.encode(PASSWORD), role, now, now);
+
+        String response = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD
-                                + "\",\"role\":\"" + role + "\"" + nameField + "}"))
+                        .content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.token").isNotEmpty())
                 .andReturn()
