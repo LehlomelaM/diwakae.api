@@ -54,7 +54,8 @@ returns `204` even if that cleanup fails (a rare orphaned file may remain).
 Venue profiles are `VENUE`-only and resolved from the principal. A venue has at most 3 profile
 images at positions 1-3 with no gaps; a fourth image is a `409`, and another venue's image is a
 `404`. `venueType` is one of `BAR`, `CLUB`, `LIVE_MUSIC_VENUE`, `RESTAURANT`, `THEATRE`,
-`CONFERENCE_CENTRE`, `COMMUNITY_HALL`, `OUTDOOR`, `OTHER`.
+`COMMUNITY_HALL`, `OUTDOOR`, `OTHER`; an unknown or removed value is rejected with `400` because
+Jackson cannot bind an enum name that is not in `VenueType`.
 
 The public contact form accepts seven categories (`COMPLAINT`, `IMPROVEMENT`, `QUERY`,
 `SITE_PROBLEM`, `CONTENT_REPORT`, `ACCOUNT_HELP`, `VENUE_PARTNERSHIP`), is capped at 5000

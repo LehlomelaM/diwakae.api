@@ -390,6 +390,18 @@ class VenueControllerIntegrationTest {
     }
 
     @Test
+    void patchProfile_rejectsTheRemovedConferenceCentreType() throws Exception {
+        User venue = venueUser();
+        profile(venue);
+
+        mockMvc.perform(patch("/api/venues/me")
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"venueType\":\"CONFERENCE_CENTRE\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void patchProfile_updatesABackfilledEmptyStringProfile() throws Exception {
         User venue = venueUser();
         backfilledProfile(venue);

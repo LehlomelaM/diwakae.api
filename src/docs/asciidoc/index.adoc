@@ -641,12 +641,14 @@ Request fields:
 include::{snippets}/venue-profile-patch/request-fields.adoc[]
 
 A present text field other than `description` must not be blank and must fit its maximum;
-otherwise the call is a `400`. An unknown `venueType` is also a `400`. A missing profile is a
-`404`.
+otherwise the call is a `400`. A missing profile is a `404`.
 
 `venueType` is one of `BAR`, `CLUB`, `LIVE_MUSIC_VENUE`, `RESTAURANT`, `THEATRE`,
-`CONFERENCE_CENTRE`, `COMMUNITY_HALL`, `OUTDOOR`, `OTHER`. `OTHER` also marks a profile created by
-the production backfill.
+`COMMUNITY_HALL`, `OUTDOOR`, `OTHER`. `OTHER` also marks a profile created by the production
+backfill.
+
+An unknown or removed `venueType` value is rejected with `400`: Jackson cannot bind an enum name
+that is not in the `VenueType` enum.
 
 Response (`200`), in the same profile shape as <<_get_my_profile>>:
 

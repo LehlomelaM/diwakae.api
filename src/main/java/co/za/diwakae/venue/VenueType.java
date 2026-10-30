@@ -14,7 +14,6 @@ public enum VenueType {
     LIVE_MUSIC_VENUE,
     RESTAURANT,
     THEATRE,
-    CONFERENCE_CENTRE,
     COMMUNITY_HALL,
     OUTDOOR,
     OTHER
