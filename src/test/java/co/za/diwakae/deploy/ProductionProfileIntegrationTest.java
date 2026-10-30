@@ -38,9 +38,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Prod-parity integration test: boots the real {@code prod} profile against a throwaway
  * {@code postgres:18} container and proves the deployment wiring end to end — Flyway applies
- * V1..V4 before Hibernate {@code validate} runs, the migrated schema (including the event-image
- * table) serves the seeded reference data, actuator stays public, the H2 console is off, CORS
- * honours the configured origin, and role-protected event creation persists.
+ * V1..V7 before Hibernate {@code validate} runs, the migrated schema (including the event-image,
+ * venue-profile and email-verification tables) serves the seeded reference data, actuator stays
+ * public, the H2 console is off, CORS honours the configured origin, and role-protected event
+ * creation persists.
  *
  * <p>This is the test that would have caught the Boot 4 packaging bug where raw
  * {@code flyway-core} left Flyway auto-configuration inactive and prod failed on an empty schema.
@@ -82,6 +83,11 @@ class ProductionProfileIntegrationTest {
         // ${SPRING_DATASOURCE_*} placeholders in application-prod.properties are never resolved.
         registry.add("app.jwt.secret", () -> JWT_SECRET);
         registry.add("app.cors.allowed-origins", () -> FRONTEND_ORIGIN);
+        // Prod deliberately has no defaults for the SMTP credentials so a misconfigured deploy
+        // fails fast. Dummy values keep the context loadable; nothing contacts the relay because
+        // spring.mail.test-connection is false and this test never sends mail.
+        registry.add("spring.mail.username", () -> "test-relay@example.com");
+        registry.add("spring.mail.password", () -> "test-app-specific-password");
     }
 
     @BeforeEach
@@ -92,14 +98,75 @@ class ProductionProfileIntegrationTest {
     }
 
     @Test
-    void flyway_hasAppliedAllFourMigrations() {
+    void flyway_hasAppliedAllSevenMigrations() {
         assertThat(flyway)
                 .as("Flyway auto-configuration must be active under the prod profile")
                 .isNotNull();
 
         Integer applied = jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM flyway_schema_history", Integer.class);
-        assertThat(applied).isEqualTo(4);
+        assertThat(applied).isEqualTo(7);
+    }
+
+    @Test
+    void venueProfileSchema_matchesTheMigration() {
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT conname FROM pg_constraint WHERE conrelid = 'venue_profiles'::regclass
+                """, String.class))
+                .contains("venue_profiles_user_id_key");
+
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT conname FROM pg_constraint WHERE conrelid = 'venue_images'::regclass
+                """, String.class))
+                .contains("uk_venue_images_venue_position", "ck_venue_images_position");
+
+        String profileDeleteAction = jdbcTemplate.queryForObject("""
+                SELECT confdeltype::text FROM pg_constraint
+                WHERE conrelid = 'venue_profiles'::regclass AND contype = 'f'
+                """, String.class);
+        assertThat(profileDeleteAction).as("venue_profiles.user_id FK must cascade deletes")
+                .isEqualTo("c");
+
+        String imageDeleteAction = jdbcTemplate.queryForObject("""
+                SELECT confdeltype::text FROM pg_constraint
+                WHERE conrelid = 'venue_images'::regclass AND contype = 'f'
+                """, String.class);
+        assertThat(imageDeleteAction).as("venue_images.venue_id FK must cascade deletes")
+                .isEqualTo("c");
+    }
+
+    @Test
+    void emailVerificationSchema_matchesTheMigration() {
+        Integer verifiedAtColumns = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'users'
+                  AND column_name = 'verified_at' AND is_nullable = 'YES'
+                """, Integer.class);
+        assertThat(verifiedAtColumns).as("users.verified_at must exist and stay nullable")
+                .isEqualTo(1);
+
+        Integer tokenColumns = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'email_verification_tokens'
+                """, Integer.class);
+        assertThat(tokenColumns).isEqualTo(6);
+
+        Integer tokenIndex = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM pg_indexes
+                WHERE schemaname = 'public' AND tablename = 'email_verification_tokens'
+                  AND indexname = 'idx_email_verification_tokens_user_id'
+                """, Integer.class);
+        assertThat(tokenIndex).isEqualTo(1);
+    }
+
+    @Test
+    void eventDateIndex_existsForTheOrderedFeed() {
+        Integer index = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM pg_indexes
+                WHERE schemaname = 'public' AND tablename = 'events'
+                  AND indexname = 'idx_events_event_date'
+                """, Integer.class);
+        assertThat(index).isEqualTo(1);
     }
 
     @Test

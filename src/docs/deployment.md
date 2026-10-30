@@ -9,6 +9,10 @@ Event images are part of this plan: the API writes 480/960/1600 px JPEG variants
 `/opt/diwakae/media`, PostgreSQL stores only their metadata (`event_images`, migration V4), and
 nginx serves `/media/` from the same directory.
 
+MVP2 adds two runtime facts to this plan: a venue-profile schema (V5), email-verification schema
+(V6) and the event-date index (V7); and outbound transactional mail through the Apple iCloud relay
+for `lehlo.co.za` on port 587 (STARTTLS, app-specific password).
+
 Recommended defaults recorded in section 9 (unmanaged Linux VPS on cloud.co.za, systemd deploy,
 Flyway + seed + actuator pre-flight, `diwakae.com` same-origin edge). Adjust before executing.
 
@@ -42,19 +46,23 @@ recommended for comfort. App and database share the box.
 | Port 8080; `spring.profiles.default=dev` | `application.properties:3,10` | If `SPRING_PROFILES_ACTIVE=prod` is forgotten, the app boots on in-memory H2 and loses all data on restart |
 | Prod requires `SPRING_DATASOURCE_URL/USERNAME/PASSWORD` | `application-prod.properties:3-5` | No defaults; boot fails if unset |
 | Production runs PostgreSQL 18.6 | live server (`SELECT version()`; Phase 3 install) | JDBC driver and Flyway are Boot-managed, so no app-side version pin |
-| `ddl-auto=validate`; schema from Flyway | `application-prod.properties:6`, `db/migration/` | Baseline V1, seed V2, email normalization V3 and event-image V4 create/evolve the schema; Hibernate `validate` proves code/schema agreement on every boot |
+| `ddl-auto=validate`; schema from Flyway | `application-prod.properties:6`, `db/migration/` | Baseline V1, seed V2, email normalization V3, event-image V4, venue-profile V5, email-verification V6 and event-date index V7 create/evolve the schema; Hibernate `validate` proves code/schema agreement on every boot |
 | `import.sql` is dev-only demo data | `import.sql:1-5`, `db/migration/V2__seed_reference_data.sql` | Prod reference data (4 cities, 7 genres) is seeded by Flyway V2; the demo venue/events remain dev-only |
 | Event images stored on local disk, max 3 per event, JPEG variants at 480/960/1600 px | `db/migration/V4__event_images.sql`, `application.properties:15-24`, `application-prod.properties:14-16` | DB stores metadata only (`object_key`, `position`, dimensions); files live under `app.media.root` — `./build/media` in dev (git-ignored), `/opt/diwakae/media` in prod — and nginx serves `/media/` from that directory |
 | Upload limits: 10 MB per file, 12 MB per request | `application.properties:15-18` | nginx keeps the 1 MB server-wide cap and raises only the image-upload location to 13m for multipart overhead |
-| JWT secret is a committed placeholder | `application.properties:30-31` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out |
-| CORS defaults to `http://localhost:5173`; dev-only | `application.properties:38` | Prod is same-origin (nginx serves the frontend and proxies `/api` on one host), so no cross-origin request occurs and `CORS_ALLOWED_ORIGINS` is not required |
+| Outbound mail via Apple iCloud relay (`smtp.mail.me.com:587`, STARTTLS, app-specific password) | `application-prod.properties` (`spring.mail.*`), `build.gradle` (`spring-boot-starter-mail`) | Only 587 is open outbound on this VPS; 465 and 25 are blocked, so STARTTLS submission is the single supported path. `SPRING_MAIL_USERNAME`/`SPRING_MAIL_PASSWORD` have no defaults and are required (fail-fast at boot). `mail.smtp.auth=true`, `starttls.enable=true`, and finite timeouts (5 s connect, 3 s read, 5 s write) are set because JavaMail's defaults are infinite and would pin a request thread on a dead relay |
+| Verification / web-link config: `MAIL_FROM` (default `no-reply@lehlo.co.za`), `APP_WEB_BASE_URL` (prod default `https://diwakae.com`) | `application.properties`, `application-prod.properties` | The verification link is `{app.web.base-url}/verify-email?token=...`; both values are non-secret and injected per environment |
+| Email verification: `users.verified_at` starts NULL and is **not** backfilled | `db/migration/V6__email_verification.sql` | Deliberate owner decision: accounts created before V6 must re-verify via `POST /api/auth/resend` then `POST /api/auth/verify`. Do not add an `UPDATE` to "fix" it |
+| Venue profiles and images: one profile per VENUE account, up to 3 images | `db/migration/V5__venue_profiles.sql` | Backfill creates a profile per existing `VENUE` user using `name` (email local-part when null); address fields and `venue_type` are placeholders (`''`, `'OTHER'`) until the venue edits them. `venue_profiles`/`venue_images` are owned by `diwakae-venue` |
+| JWT secret is a committed placeholder | `application.properties:39-40` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out |
+| CORS defaults to `http://localhost:5173`; dev-only | `application.properties:47` | Prod is same-origin (nginx serves the frontend and proxies `/api` on one host), so no cross-origin request occurs and `CORS_ALLOWED_ORIGINS` is not required |
 | Actuator health endpoint | `build.gradle`, `application.properties:5-6`, `SecurityConfig.java:51` | `GET /actuator/health` is the only public non-`/api` **API** route: nginx proxies that exact path and 404s the rest of `/actuator`; it returns only `{"status":"UP"}` (`show-details` defaults to `never`). `/media/**` is the other public path, but it is not an API endpoint: it is static event media served directly by nginx (and by the app in dev) |
 | CI: GitHub Actions build + docs; no Dockerfile | `.github/workflows/ci.yml` | Pushes/PRs to `master` run `./gradlew clean check asciidoctor`, including `verifyBootJar` and the Testcontainers prod-parity test; the artifact is still shipped manually (Phase 8) |
 | Stateless JWT auth, CSRF disabled | `config/SecurityConfig.java:29-31` | Horizontal scaling is easy later; `anyRequest().authenticated()` means any new public endpoint (e.g. `/actuator/health` or `GET /media/**`) must be explicitly permitted |
 
 **The schema and seed blockers are closed by the Phase 0 changes already applied in this
-repository; external configuration (env vars, secrets) is still required before the first
-production boot, and the nginx edge (Phase 6) must be in place.**
+repository; external configuration (datasource, JWT secret, iCloud relay credentials) is still
+required before the first production boot, and the nginx edge (Phase 6) must be in place.**
 
 ## 3. Deployment options evaluated
 
@@ -169,12 +177,75 @@ production boot, and the nginx edge (Phase 6) must be in place.**
    stable), the only image dependency added for this feature. `SecurityConfig` already permits
    `GET /media/**` and role-gates the image upload/delete routes.
 
-5. **Health endpoint**: add `spring-boot-starter-actuator`; add
+5. **MVP2 migrations** — `db/migration/V5__venue_profiles.sql`,
+   `V6__email_verification.sql` and `V7__events_event_date_index.sql`:
+
+   ```sql
+   -- V5
+   CREATE TABLE venue_profiles (
+     id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+     user_id BIGINT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+     venue_name VARCHAR(255) NOT NULL,
+     contact_person VARCHAR(255) NOT NULL,
+     phone VARCHAR(64) NOT NULL,
+     street_address VARCHAR(255) NOT NULL,
+     suburb VARCHAR(255) NOT NULL,
+     postal_code VARCHAR(16) NOT NULL,
+     venue_type VARCHAR(64) NOT NULL,
+     description TEXT,
+     created_at TIMESTAMPTZ NOT NULL,
+     updated_at TIMESTAMPTZ NOT NULL
+   );
+   -- backfill: one row per existing role = 'VENUE' user, venue_name/contact_person from users.name
+   -- (email local-part when null); address fields and venue_type get placeholders ('', 'OTHER').
+
+   CREATE TABLE venue_images (
+     id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+     venue_id BIGINT NOT NULL REFERENCES venue_profiles(id) ON DELETE CASCADE,
+     object_key VARCHAR(255) NOT NULL,
+     position SMALLINT NOT NULL,
+     width INTEGER NOT NULL,
+     height INTEGER NOT NULL,
+     created_at TIMESTAMPTZ NOT NULL,
+     CONSTRAINT uk_venue_images_venue_position UNIQUE (venue_id, position),
+     CONSTRAINT ck_venue_images_position CHECK (position BETWEEN 1 AND 3)
+   );
+   CREATE INDEX idx_venue_images_venue_id ON venue_images (venue_id);
+
+   -- V6
+   ALTER TABLE users ADD COLUMN verified_at TIMESTAMPTZ NULL;   -- deliberately NOT backfilled
+   CREATE TABLE email_verification_tokens (
+     id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     token_hash VARCHAR(255) NOT NULL UNIQUE,
+     expires_at TIMESTAMPTZ NOT NULL,
+     used_at TIMESTAMPTZ,
+     created_at TIMESTAMPTZ NOT NULL
+   );
+   CREATE INDEX idx_email_verification_tokens_user_id ON email_verification_tokens (user_id);
+
+   -- V7
+   CREATE INDEX idx_events_event_date ON events (event_date);
+   ```
+
+   `verified_at` is deliberately left NULL for existing accounts: the owner decided that every
+   pre-MVP2 account re-verifies through `POST /api/auth/resend` then `POST /api/auth/verify`.
+   `users.verified_at` must agree with the `verifiedAt` field `diwakae-user` adds to the `User`
+   entity, because prod runs `ddl-auto=validate`. `venue_profiles.venue_type` uses `'OTHER'` as the
+   backfill value, so the `VenueType` enum in `diwakae-venue` must include `OTHER`.
+
+6. **Mail** — `org.springframework.boot:spring-boot-starter-mail` (no version, Boot BOM manages it)
+   plus the `spring.mail.*` block in `application-prod.properties` described in section 2: iCloud
+   relay `smtp.mail.me.com:587`, STARTTLS, app-specific password from the environment, finite
+   timeouts. `application-dev.properties` deliberately sets no `spring.mail.host`, so dev has no
+   `JavaMailSender` bean and the verification mail is a logged no-op.
+
+7. **Health endpoint**: add `spring-boot-starter-actuator`; add
    `management.endpoints.web.exposure.include=health` to `application.properties`; permit it in
    `SecurityConfig` (otherwise `anyRequest().authenticated()` answers 401):
    `.requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()`.
 
-6. **Proxy/hardening in `application-prod.properties`**:
+8. **Proxy/hardening in `application-prod.properties`**:
    ```properties
    server.forward-headers-strategy=framework
    server.address=127.0.0.1
@@ -184,10 +255,10 @@ production boot, and the nginx edge (Phase 6) must be in place.**
    inside the container instead. The media root defaults to `/opt/diwakae/media` in prod and to
    `./build/media` in dev (`application.properties`), which is inside the git-ignored `build/`.
 
-7. **Build**: `./gradlew clean build` (tests + JAR); the artifact name is pinned to
+9. **Build**: `./gradlew clean build` (tests + JAR); the artifact name is pinned to
    `build/libs/diwakae.jar` via `bootJar { archiveFileName = 'diwakae.jar' }`. The `verifyBootJar`
    task (wired into `check`) opens the JAR with `zipTree` and fails unless it contains
-   `BOOT-INF/lib/spring-boot-flyway-*.jar` plus `BOOT-INF/classes/db/migration/V1..V4`; run it
+   `BOOT-INF/lib/spring-boot-flyway-*.jar` plus `BOOT-INF/classes/db/migration/V1..V7`; run it
    directly with `./gradlew bootJar verifyBootJar`.
 
    Shortcut alternative to Flyway (not recommended): boot once with `ddl-auto=update`, insert
@@ -292,7 +363,34 @@ SPRING_DATASOURCE_USERNAME=diwakae
 SPRING_DATASOURCE_PASSWORD=<strong-password>
 APP_JWT_SECRET=<openssl rand -base64 48>
 APP_MEDIA_ROOT=/opt/diwakae/media
+APP_WEB_BASE_URL=https://diwakae.com
+MAIL_FROM=no-reply@lehlo.co.za
+SPRING_MAIL_HOST=smtp.mail.me.com
+SPRING_MAIL_PORT=587
+SPRING_MAIL_USERNAME=<iCloud account, e.g. dev@lehlo.co.za>
+SPRING_MAIL_PASSWORD=<apple app-specific password>
 ```
+
+Mail notes:
+
+- The relay is the Apple iCloud custom-domain relay for `lehlo.co.za`: `smtp.mail.me.com`, port
+  **587**, STARTTLS. `SPRING_MAIL_PASSWORD` is an **app-specific password** generated at
+  <https://appleid.apple.com> (Sign-In and Security -> App-Specific Passwords), never the Apple ID
+  password and never committed.
+- Port 587 is the only outbound SMTP port the VPS provider leaves open. **465 and 25 are blocked**,
+  so do not "simplify" the config to implicit TLS on 465 or plaintext on 25 — both would hang and
+  then fail.
+- `SPRING_MAIL_USERNAME`/`SPRING_MAIL_PASSWORD` have no defaults: a prod boot without them fails
+  fast instead of silently dropping verification mail. The host and port do default
+  (`smtp.mail.me.com`, `587`).
+- Timeouts are finite (`mail.smtp.connectiontimeout=5000`, `mail.smtp.timeout=3000`,
+  `mail.smtp.writetimeout=5000`); JavaMail's infinite defaults would pin a request thread on an
+  unresponsive relay.
+- `APP_WEB_BASE_URL` is the origin used in the verification link
+  (`{APP_WEB_BASE_URL}/verify-email?token=...`); `MAIL_FROM` is the envelope sender. Neither is a
+  secret.
+- The owner has **not** yet confirmed a live send: treat the first real verification mail as an
+  unproven step and prove it in Phase 7.
 
 `/etc/systemd/system/diwakae.service`:
 
@@ -350,7 +448,7 @@ separate and make only the media tree readable.
 
 ```bash
 sudo systemctl daemon-reload && sudo systemctl enable --now diwakae
-journalctl -u diwakae -f    # expect Flyway to apply the outstanding migrations (fresh DB: 4; existing V1-V3 install: V4 only), then startup
+journalctl -u diwakae -f    # expect Flyway to apply the outstanding migrations (fresh DB: 7; an existing V1-V4 install: V5, V6, V7), then startup
 curl -s http://127.0.0.1:8080/actuator/health   # {"status":"UP"}
 ```
 
@@ -474,14 +572,24 @@ confirms it and the dry run proves auto-renewal.
 
 ### Phase 7 — First-boot verification
 
-1. Flyway applied V1+V2+V3+V4 (including `event_images`) and Hibernate `validate` passed
+1. Flyway applied V1..V7 (including `event_images`, `venue_profiles`, `venue_images`,
+   `email_verification_tokens` and `idx_events_event_date`) and Hibernate `validate` passed
    (`journalctl -u diwakae`).
 2. `curl https://diwakae.com/actuator/health` returns `{"status":"UP"}`; `curl -i https://diwakae.com/actuator/env` returns 404 (only the exact health path is proxied).
 3. `curl https://diwakae.com/api/cities` returns 4 cities; `/api/genres` returns 7 genres.
-4. Register a VENUE (`POST /api/auth/register`), log in, create an event with
-   `Authorization: Bearer <token>` and a `genreIds` array, then `GET /api/events` shows it.
-5. Same-origin edge: `https://diwakae.com/` serves the SPA and `/api/...` returns JSON, not `index.html`; no `Access-Control-Allow-Origin` header is involved.
-6. Media path and permissions: `/opt/diwakae/media` exists and is writable by `diwakae`. Upload an
+4. Register a VENUE (`POST /api/auth/register`) — MVP2 answers 201 with a message and **no** JWT,
+   and mails a verification link. Open the link (or `POST /api/auth/verify` with the token), then
+   log in for a token. Create an event with `Authorization: Bearer <token>` and a `genreIds` array,
+   then `GET /api/events` shows it.
+5. **Mail smoke test** (the one unproven step): the verification mail must arrive from
+   `no-reply@lehlo.co.za` through `smtp.mail.me.com:587`. On failure check
+   `journalctl -u diwakae` for the logged mail error, confirm the app-specific password and that
+   outbound 587 is open (`nc -vz smtp.mail.me.com 587`). Do not switch to 465/25: both are blocked.
+   An account whose mail never arrived is recoverable with `POST /api/auth/resend`.
+6. Existing accounts (rows that predate V6) are unverified by design — theirs is the same
+   resend-then-verify recovery path.
+7. Same-origin edge: `https://diwakae.com/` serves the SPA and `/api/...` returns JSON, not `index.html`; no `Access-Control-Allow-Origin` header is involved.
+8. Media path and permissions: `/opt/diwakae/media` exists and is writable by `diwakae`. Upload an
    image to the event created in step 4, then prove nginx can read the variant as its own user and
    over HTTPS (replace `<id>`/`<uuid>` with the uploaded values, e.g. from `GET /api/events`,
    which returns each event's `images`, or `ls /opt/diwakae/media/events/<id>/`):
@@ -495,9 +603,9 @@ confirms it and the dry run proves auto-renewal.
    and `X-Content-Type-Options: nosniff`. A 403 means `www-data` cannot traverse the directory or
    cannot read the file (directory not `0755`, file still `0600`); fix ownership/modes per Phase 5
    instead of loosening nginx.
-7. `sudo reboot` -> app and database return automatically; `systemctl is-enabled diwakae` is
+9. `sudo reboot` -> app and database return automatically; `systemctl is-enabled diwakae` is
    `enabled`.
-8. `ss -ltnp` shows 22/80/443 exposed; Tomcat listens on 127.0.0.1 only.
+10. `ss -ltnp` shows 22/80/443 exposed; Tomcat listens on 127.0.0.1 only.
 
 ### Phase 8 — Updates and rollback
 
@@ -511,7 +619,12 @@ ssh deploy@<ip> 'sudo cp /opt/diwakae/diwakae.jar /opt/diwakae/diwakae.jar.prev 
 
 - Rollback: copy `diwakae.jar.prev` back and restart (seconds of downtime; acceptable at MVP).
 - Always `pg_dump` (and archive `/opt/diwakae/media`) before a release that contains a migration.
-  Roll back code, never `flyway clean`; fix forward with a new migration.
+  Roll back code, never `flyway clean`; fix forward with a new migration. V5..V7 are additive
+  (new tables, one nullable column, one index), so an older JAR still boots against the migrated
+  schema; the reverse is not true: once V5 runs, do not ship a JAR that predates it with the
+  intent of restoring the pre-MVP2 schema.
+- No migration in this repository is reversible and no down-migration exists: restore the dump if
+  a release must be undone after data changed.
 - Zero-downtime later: two instances + nginx upstream flip, or containerized blue/green.
 
 ### Phase 9 — Monitoring and operations
@@ -522,6 +635,9 @@ ssh deploy@<ip> 'sudo cp /opt/diwakae/diwakae.jar /opt/diwakae/diwakae.jar.prev 
   covers it.
 - `journalctl -u diwakae`; cap journald growth (`SystemMaxUse=500M` in `journald.conf`). Alert on
   `Could not delete event image files` — it marks a best-effort delete that left orphan files.
+- Alert on mail send failures in `journalctl -u diwakae`. Per the MVP2 decision, a failed
+  verification mail does not fail registration: the account exists and `POST /api/auth/resend` is
+  the recovery path, so a broken relay looks like "nobody can verify" rather than a 500.
 - Disk-space and memory alerts; watch `df -h /opt`, `du -sh /opt/diwakae/media` (images only grow)
   and `/var/backups/diwakae` (daily dumps plus media archives). `unattended-upgrades` for OS patches.
 - Orphan cleanup (rare): during disk checks, compare the `<uuid>` file prefixes under
@@ -561,9 +677,20 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
 - [ ] `APP_JWT_SECRET` is a real random 48-byte value, never the committed placeholder; env file
       is `chmod 600`
 - [ ] `SPRING_PROFILES_ACTIVE=prod` set (otherwise H2 silently loses data on restart)
-- [ ] `flyway_schema_history` has 4 rows after first boot (V1 baseline, V2 seed, V3 email
-      normalization, V4 event images); confirm with
+- [ ] `flyway_schema_history` has 7 rows after first boot (V1 baseline, V2 seed, V3 email
+      normalization, V4 event images, V5 venue profiles, V6 email verification, V7 event-date
+      index); confirm with
       `psql "$SPRING_DATASOURCE_URL" -c 'select version, success from flyway_schema_history;'`
+- [ ] Mail env vars set and proven: `SPRING_MAIL_HOST=smtp.mail.me.com`, `SPRING_MAIL_PORT=587`,
+      `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD` (Apple **app-specific** password),
+      `MAIL_FROM=no-reply@lehlo.co.za`, `APP_WEB_BASE_URL=https://diwakae.com`; one verification
+      mail actually received (Phase 7 step 5). Port 465/25 are blocked — do not switch
+- [ ] No `verified_at` backfill applied: pre-MVP2 accounts stay unverified by owner decision and
+      recover with `POST /api/auth/resend` then `POST /api/auth/verify`. Confirm with
+      `psql "$SPRING_DATASOURCE_URL" -c 'select count(*) from users where verified_at is null;'`
+- [ ] Security permits the MVP2 public routes (`POST /api/auth/verify`, `POST /api/auth/resend`,
+      `POST /api/contact`, `GET /api/events/{id}`) and `PATCH` is in the CORS allowed methods —
+      owned by `diwakae-security`, verify by smoke test rather than by editing it here
 - [ ] PostgreSQL bound to localhost, dedicated least-privilege user, strong password
 - [ ] UFW on (22/80/443 only), fail2ban active, root/password SSH disabled
 - [ ] TLS everywhere with auto-renew (`certbot renew --dry-run` passes); HTTP -> HTTPS redirect
@@ -586,7 +713,8 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
 - [ ] No stack traces leaked on 500s (generic handler exists; Spring defaults are safe)
 - [ ] Daily database dump **and media archive** + offsite copy + **restore tested**
 - [ ] Uptime, disk and media-growth monitoring live
-- [ ] Smoke test: reboot recovery, register/login/create event (and upload an image when available)
+- [ ] Smoke test: reboot recovery, register/verify/login/create event (and upload an image when
+      available)
 
 ## 6. Cost estimate (cloud.co.za)
 
@@ -602,14 +730,15 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
 ## 7. Current deployment strategies mapped to this app
 
 - **12-factor configuration**: already satisfied — prod config is injected via environment
-  variables (`SPRING_*`, `APP_JWT_SECRET`, `APP_MEDIA_ROOT`; CORS is not part of prod because the
-  edge is same-origin).
+  variables (`SPRING_*` including `SPRING_MAIL_*`, `APP_JWT_SECRET`, `APP_MEDIA_ROOT`,
+  `APP_WEB_BASE_URL`, `MAIL_FROM`; CORS is not part of prod because the edge is same-origin).
 - **Immutable, versioned artifacts**: ship a JAR (or image) per release; never edit code on the
   server.
 - **Dev/prod parity**: H2 dev vs PostgreSQL prod is the weak spot; Flyway migrations close the
   schema gap and `validate` protects prod. The prod-parity test
   `ProductionProfileIntegrationTest` boots the real `prod` profile against a `postgres:18`
-  Testcontainers container and checks Flyway history (V1..V4), the event-image schema, seeded
+  Testcontainers container and checks Flyway history (V1..V7), the event-image, venue-profile and
+  email-verification schema, the event-date index, seeded
   cities/genres, actuator health, the H2 console being off, role-protected event creation and CORS.
   It skips automatically when Docker is unavailable (as on a plain dev workstation) and runs on the
   Docker-enabled GitHub Actions runner via `.github/workflows/ci.yml`; `verifyBootJar` additionally
@@ -642,6 +771,15 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
   <https://docs.spring.io/spring-boot/4.1.1/reference/actuator/endpoints.html>
 - Spring Boot 4.1.1, health endpoint API (`show-details` controls component detail):
   <https://docs.spring.io/spring-boot/4.1.1/api/rest/actuator/health.html>
+- Spring Boot 4.1.1, sending email (`JavaMailSender` is only created when `spring.mail.host` is set;
+  the documented finite-timeout settings):
+  <https://docs.spring.io/spring-boot/4.1.1/reference/io/email.html>
+- Spring Boot 4.1.1, common application properties (`spring.mail.*`, `spring.mail.properties[*]`):
+  <https://docs.spring.io/spring-boot/4.1.1/appendix/application-properties/index.html>
+- Spring Boot 4.1.1, `MailProperties` Javadoc:
+  <https://docs.spring.io/spring-boot/4.1.1/api/java/org/springframework/boot/mail/autoconfigure/MailProperties.html>
+- Apple iCloud Mail SMTP submission facts (`smtp.mail.me.com:587`, STARTTLS, app-specific password):
+  <https://support.apple.com/en-us/102525>
 - nginx `limit_req` (rate limiting): <https://nginx.org/en/docs/http/ngx_http_limit_req_module.html>
 - nginx `proxy` module (`proxy_pass`, `proxy_set_header`):
   <https://nginx.org/en/docs/http/ngx_http_proxy_module.html>
@@ -659,7 +797,9 @@ Recommended defaults; confirm or change before executing.
 | Decision | Default | Alternatives |
 |---|---|---|
 | Hosting path | VPS + systemd + native PostgreSQL 18.6 (cloud.co.za LN1, Ubuntu 24.04) | VPS + Docker Compose; Fly.io `jnb`; hyperscaler SA region |
-| Pre-flight repo changes | Flyway V1 baseline + V2 seed + V4 event images + actuator + forward-headers + loopback bind + multipart/media config | Actuator only with manual schema; one-time `ddl-auto=update` + manual seed |
+| Pre-flight repo changes | Flyway V1 baseline + V2 seed + V4 event images + V5 venue profiles + V6 email verification + V7 event-date index + actuator + forward-headers + loopback bind + multipart/media config + mail starter/config | Actuator only with manual schema; one-time `ddl-auto=update` + manual seed |
+| Outbound mail | Apple iCloud custom-domain relay: `smtp.mail.me.com:587`, STARTTLS, app-specific password from the environment, finite timeouts; no dev sender at all | A dedicated provider (Resend/Postmark/Mailgun/SES) with SPF/DKIM on `lehlo.co.za` — revisit if iCloud throttling or deliverability becomes a problem |
+| Existing accounts after V6 | `users.verified_at` stays NULL (no backfill): every pre-MVP2 account re-verifies via resend + verify | Backfilling `verified_at = now()` for existing rows (the older recommendation in `mvp2-specification.md`) — rejected by the owner |
 | Event-image storage | Local disk under `/opt/diwakae/media` (3 image positions, JPEG 480/960/1600 px variants, files `0644` / dirs `0755` for `www-data`); metadata in `event_images`; nginx serves `/media/` with immutable caching; delete is DB-first with best-effort file cleanup | S3-compatible object storage once there are multiple app instances or offsite durability is required |
 | Domain/TLS | Single `diwakae.com` (+ `www`) edge with Let's Encrypt: nginx serves the frontend and proxies `/api` same-origin; the API has no public hostname and needs no CORS; exact `/actuator/health` stays public for monitoring | IP-only (unsuitable for real users); separate `api.` hostname (rejected: API must not be public) |
 | Database backups | Daily `pg_dump` cron + media archive + weekly offsite + tested restore | Acronis add-on; both |

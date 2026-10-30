@@ -34,6 +34,9 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-security'
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	// Verification mail (MVP2). Version is managed by the Boot BOM. Boot only creates a
+	// JavaMailSender bean when spring.mail.host is set, so dev (no host) gets no sender at all.
+	implementation 'org.springframework.boot:spring-boot-starter-mail'
 	// Boot 4 moved Flyway auto-configuration into the spring-boot-flyway module, pulled in by this
 	// starter. Raw org.flywaydb:flyway-core alone never activates FlywayAutoConfiguration.
 	implementation 'org.springframework.boot:spring-boot-starter-flyway'
@@ -118,6 +121,9 @@ tasks.register('verifyBootJar') {
 			'BOOT-INF/classes/db/migration/V2__seed_reference_data.sql',
 			'BOOT-INF/classes/db/migration/V3__normalize_user_emails.sql',
 			'BOOT-INF/classes/db/migration/V4__event_images.sql',
+			'BOOT-INF/classes/db/migration/V5__venue_profiles.sql',
+			'BOOT-INF/classes/db/migration/V6__email_verification.sql',
+			'BOOT-INF/classes/db/migration/V7__events_event_date_index.sql',
 		]
 		def missing = []
 		if (!entries.any { it ==~ /BOOT-INF\/lib\/spring-boot-flyway-.*\.jar/ }) {
@@ -135,7 +141,7 @@ tasks.register('verifyBootJar') {
 					'Flyway auto-configuration ships in spring-boot-flyway (spring-boot-starter-flyway); ' +
 					'migrations live in src/main/resources/db/migration.')
 		}
-		logger.lifecycle("verifyBootJar: ${archiveFile.get().asFile.name} contains spring-boot-flyway and V1-V4 migrations")
+		logger.lifecycle("verifyBootJar: ${archiveFile.get().asFile.name} contains spring-boot-flyway and V1-V7 migrations")
 	}
 }
 
