@@ -35,3 +35,8 @@ out/
 
 ### VS Code ###
 .vscode/
+
+# Secrets: never commit environment files (keep the example valid)
+.env
+*.env
+!*.env.example
