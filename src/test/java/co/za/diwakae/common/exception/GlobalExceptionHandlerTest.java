@@ -112,6 +112,108 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void resourceNotFound_mapsTo404WithDefaultMessage() throws Exception {
+        mockMvc.perform(post("/test/resource-not-found"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("Not Found"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.RESOURCE_NOT_FOUND));
+    }
+
+    @Test
+    void forbiddenAction_mapsTo403WithDefaultMessage() throws Exception {
+        mockMvc.perform(post("/test/forbidden-action"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.error").value("Forbidden"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.FORBIDDEN_ACTION));
+    }
+
+    @Test
+    void conflict_mapsTo409WithDefaultMessage() throws Exception {
+        mockMvc.perform(post("/test/conflict"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("Conflict"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.CONFLICT));
+    }
+
+    @Test
+    void invalidRequest_mapsTo400WithDefaultMessage() throws Exception {
+        mockMvc.perform(post("/test/invalid-request"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.INVALID_REQUEST));
+    }
+
+    @Test
+    void rateLimitExceeded_mapsTo429WithDefaultMessage() throws Exception {
+        mockMvc.perform(post("/test/rate-limit-exceeded"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(429))
+                .andExpect(jsonPath("$.error").value("Too Many Requests"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.RATE_LIMIT_EXCEEDED));
+    }
+
+    @Test
+    void payloadTooLarge_mapsTo413WithDefaultMessage() throws Exception {
+        mockMvc.perform(post("/test/payload-too-large"))
+                .andExpect(status().isContentTooLarge())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(413))
+                .andExpect(jsonPath("$.error").value("Content Too Large"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.PAYLOAD_TOO_LARGE));
+    }
+
+    @Test
+    void unsupportedMediaTypeDomain_mapsTo415WithDefaultMessage() throws Exception {
+        mockMvc.perform(post("/test/unsupported-media-type-domain"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(415))
+                .andExpect(jsonPath("$.error").value("Unsupported Media Type"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.UNSUPPORTED_MEDIA_TYPE));
+    }
+
+    @Test
+    void authenticationRequired_mapsTo401WithDefaultMessage() throws Exception {
+        mockMvc.perform(post("/test/authentication-required"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.error").value("Unauthorized"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.AUTHENTICATION_REQUIRED));
+    }
+
+    @Test
+    void storageException_mapsTo500WithGenericBodyAndDoesNotLeakInternalDetail() throws Exception {
+        mockMvc.perform(post("/test/storage-error"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.error").value("Internal Server Error"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.INTERNAL_SERVER_ERROR))
+                .andExpect(content().string(not(containsString("/var/data"))))
+                .andExpect(content().string(not(containsString("secret-key"))));
+    }
+
+    @Test
+    void subclassOfBaseException_isMappedByBaseHandlerWithItsOwnMessage() throws Exception {
+        mockMvc.perform(post("/test/domain-subclass"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("Not Found"))
+                .andExpect(jsonPath("$.message").value("Widget 7 not found"));
+    }
+
+    @Test
     void malformedPathVariable_mapsTo400WithoutEchoingTheValue() throws Exception {
         mockMvc.perform(get("/test/events/not-a-number"))
                 .andExpect(status().isBadRequest())
@@ -318,6 +420,56 @@ class GlobalExceptionHandlerTest {
             throw new EmailNotVerifiedException();
         }
 
+        @PostMapping("/test/resource-not-found")
+        void resourceNotFound() {
+            throw new ResourceNotFoundException();
+        }
+
+        @PostMapping("/test/forbidden-action")
+        void forbiddenAction() {
+            throw new ForbiddenActionException();
+        }
+
+        @PostMapping("/test/conflict")
+        void conflict() {
+            throw new ConflictException();
+        }
+
+        @PostMapping("/test/invalid-request")
+        void invalidRequest() {
+            throw new InvalidRequestException();
+        }
+
+        @PostMapping("/test/rate-limit-exceeded")
+        void rateLimitExceeded() {
+            throw new RateLimitExceededException();
+        }
+
+        @PostMapping("/test/domain-subclass")
+        void domainSubclass() {
+            throw new MissingWidgetException("Widget 7 not found");
+        }
+
+        @PostMapping("/test/payload-too-large")
+        void payloadTooLarge() {
+            throw new PayloadTooLargeException();
+        }
+
+        @PostMapping("/test/unsupported-media-type-domain")
+        void unsupportedMediaTypeDomain() {
+            throw new UnsupportedMediaTypeException();
+        }
+
+        @PostMapping("/test/authentication-required")
+        void authenticationRequired() {
+            throw new AuthenticationRequiredException();
+        }
+
+        @PostMapping("/test/storage-error")
+        void storageError() {
+            throw new StorageException("Cannot write /var/data/secret-key.jpg");
+        }
+
         @GetMapping("/test/events/{eventId}")
         void eventById(@PathVariable Long eventId) {
             // never reached: the path value cannot be bound to a Long
@@ -381,6 +533,13 @@ class GlobalExceptionHandlerTest {
         @PostMapping("/test/not-found")
         void notFound() throws NoResourceFoundException {
             throw new NoResourceFoundException(HttpMethod.POST, "/test/not-found", "/test/not-found");
+        }
+    }
+
+    static class MissingWidgetException extends ResourceNotFoundException {
+
+        MissingWidgetException(String message) {
+            super(message);
         }
     }
 
