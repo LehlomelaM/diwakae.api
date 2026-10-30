@@ -7,7 +7,7 @@
 :source-highlighter: highlight.js
 :icons: font
 
-REST API for the MVP1 Event Board. Base URL: `http://localhost:8080`.
+REST API for the Diwakae Event Board (MVP2). Base URL: `http://localhost:8080`.
 
 This document is generated from the integration tests using Spring REST Docs. The request and
 response examples and field tables are produced by the tests themselves, so the documentation
@@ -15,22 +15,26 @@ fails to build if the API and its documentation ever disagree.
 
 == Conventions
 
-* Content type: `application/json`, except event-image uploads, which use `multipart/form-data`
-* Authentication: JWT sent as `Authorization: Bearer <token>`
-* Roles: `VENUE` and `USER`
+* Content type: `application/json`, except event-image and venue-image uploads, which use
+  `multipart/form-data`.
+* Authentication: JWT sent as `Authorization: Bearer <token>`.
+* Roles: `VENUE` and `USER`.
 * Timestamps are ISO 8601 with the South African Standard Time (SAST) offset, `+02:00`
   (for example `eventDate`: `2026-10-01T19:00:00+02:00`).
 * Errors are returned with the appropriate HTTP status and a JSON body (see <<_error_response>>).
 * Requests rejected by Spring Security before reaching a controller -- a missing/invalid token
   (`401`) or an authenticated caller lacking the required role (`403`) -- return an *empty* body.
+  A *handled* `403`, such as an unverified login or a domain rule, does carry an `ErrorResponse`
+  body; see <<_error_response>>.
 * CORS is enabled for the browser frontend (`diwakae.ui`). Production uses an explicit exact-origin
   allow-list configured with `app.cors.allowed-origins` (a comma-separated list, overridable with
   the `CORS_ALLOWED_ORIGINS` environment variable) and defaults to the Vite dev server,
   `http://localhost:5173`. The `dev` profile (the local default) additionally permits
   `http://localhost:*` through `app.cors.allowed-origin-patterns`, set in
   `application-dev.properties`, so the Vite dev server can use any local port; the concrete origin
-  is echoed back and a `*` wildcard is never used. Allowed methods are `GET`, `POST` and `DELETE`,
-  allowed request headers are `Authorization` and `Content-Type`, and credentials are disabled.
+  is echoed back and a `*` wildcard is never used. Allowed methods are `GET`, `POST`, `PATCH` and
+  `DELETE`, allowed request headers are `Authorization` and `Content-Type`, and credentials are
+  disabled.
 
 == Error response
 
@@ -39,30 +43,33 @@ common error-handling test:
 
 include::{snippets}/errors-internal-server/response-fields.adoc[]
 
-For example, an invalid registration returns:
-
-include::{snippets}/auth-register-validation/response-body.adoc[]
-
-The status codes the API can produce are:
+The body shape is unchanged in MVP2: `timestamp`, `status`, `error` and `message`. The handled
+statuses are:
 
 * `400` -- validation failures (the `message` joins each field as `field: message`), malformed
-  request bodies, over-length values (`email`, `name` and `title` are each capped at 255
-  characters), a past `eventDate`, a missing or empty `genreIds` list, unknown city/genre ids,
-  duplicate genre ids, and more than three genres.
+  request bodies, a path or query value that cannot be bound (for example a non-numeric `{id}`),
+  over-length values, a past `eventDate`, a missing or empty `genreIds` list, unknown city/genre
+  ids, duplicate genre ids, more than three genres, invalid pagination, an unknown contact
+  category, and a blank venue-profile field.
 * `401` -- bad credentials (`Invalid credentials`). Requests rejected by Spring Security before
   reaching a controller also return `401`, but with an *empty* body (see <<_conventions>>).
-* `403` -- an authenticated caller lacking the required role, with an *empty* body
-  (see <<_conventions>>).
-* `404` -- an unknown path that reaches Spring MVC, with the message `Not found` (a request that
-  Spring Security rejects first still returns the empty-body `401`/`403` described above).
+* `403` -- two different cases. A handled `403` carries an `ErrorResponse` body; today that is the
+  login of an account whose password is correct but whose email is not verified
+  (`Verify your email before signing in`). An authenticated caller lacking the required role is
+  rejected by Spring Security with an *empty-body* `403` (see <<_conventions>>). Do not conflate
+  the two: only the first has a body.
+* `404` -- an unknown path that reaches Spring MVC, with the message `Not found`, or a domain
+  resource that does not exist (an event, an event image, a venue profile or a venue image).
 * `405` -- a request uses an HTTP method the route does not support, with the reason phrase
   `Method Not Allowed` and the message `Method not allowed`.
 * `406` -- the response cannot satisfy the request's `Accept` header, with the reason phrase
   `Not Acceptable` and the message `Not acceptable`.
-* `409` -- a registration whose email is already registered, including a different-case variant of
-  a registered address (emails are trimmed and lowercased before comparison).
-* `413` -- an image upload exceeds the maximum allowed file (10MB) or request (12MB) size.
+* `409` -- a registration whose email is already registered, including a different-case variant
+  (emails are trimmed and lowercased before comparison), or a fourth venue-profile image.
+* `413` -- an image upload exceeds the maximum allowed file (10MB) or request (12MB) size, or a
+  contact submission exceeds the maximum request-body size (16KB).
 * `415` -- an image upload declares or contains a format other than JPEG or PNG.
+* `429` -- the public contact form exceeds its per-IP rate limit.
 * `500` -- an unhandled exception or a 5xx `ResponseStatusException`, with the generic message
   `Internal server error`. The internal detail / developer-authored 5xx reason is logged
   server-side and never placed in the body.
@@ -83,6 +90,11 @@ A request whose `Accept` header cannot be satisfied returns a `406`:
 
 include::{snippets}/errors-not-acceptable/response-body.adoc[]
 
+The handled `403` for an unverified login looks like this; it is *not* the empty-body security
+`403`:
+
+include::{snippets}/errors-email-not-verified/response-body.adoc[]
+
 == Health check
 
 `GET /actuator/health` is public -- it requires **no token** -- and answers `200` with `status` `UP`
@@ -98,10 +110,14 @@ include::{snippets}/health-check/http-response.adoc[]
 include::{snippets}/health-check/response-fields.adoc[]
 
 `/actuator/health` is the only public non-`/api` **API** route. The separate `/media/**` path is
-also public, but it serves static event media (nginx in production, the Spring resource handler in
-development) and is not an API endpoint.
+also public, but it serves static event and venue media (nginx in production, the Spring resource
+handler in development) and is not an API endpoint.
 
 == Authentication
+
+All four auth endpoints are public. Registration does **not** log the caller in: it creates an
+unverified account and mails a verification link. A JWT is issued only by `POST /api/auth/verify`
+or by `POST /api/auth/login` for an already-verified account.
 
 === Register
 
@@ -119,11 +135,14 @@ include::{snippets}/auth-register-success/request-fields.adoc[]
 existing address is rejected with `409` in the same way as the exact-case duplicate. `email` and
 `name` accept at most 255 characters each; longer values are rejected with `400`.
 
-Success response:
+Success response (`201 Created`) -- a message only, with no JWT and no `token` field:
 
 include::{snippets}/auth-register-success/http-response.adoc[]
 
 include::{snippets}/auth-register-success/response-fields.adoc[]
+
+The account starts unverified. The caller must follow the emailed link and call
+<<_verify>> before signing in.
 
 A duplicate email -- including a different-case variant of a registered address -- is rejected:
 
@@ -133,9 +152,54 @@ Invalid input is rejected:
 
 include::{snippets}/auth-register-validation/http-response.adoc[]
 
+=== Verify
+
+Exchange the raw token from the verification link for a JWT. Public.
+
+include::{snippets}/auth-verify-success/http-request.adoc[]
+
+Request fields:
+
+include::{snippets}/auth-verify-success/request-fields.adoc[]
+
+Success response (`200`):
+
+include::{snippets}/auth-verify-success/http-response.adoc[]
+
+include::{snippets}/auth-verify-success/response-fields.adoc[]
+
+The token is single-use. An unknown, expired, already-used or superseded token is rejected with
+`400` and the same message:
+
+include::{snippets}/auth-verify-invalid/http-response.adoc[]
+
+Issuing a new token (through <<_resend>>) marks the older outstanding token as used, so only the
+newest link works. A blank `token` is a `400` validation failure.
+
+=== Resend verification email
+
+Ask for a fresh verification link. Public.
+
+include::{snippets}/auth-resend-success/http-request.adoc[]
+
+Request fields:
+
+include::{snippets}/auth-resend-success/request-fields.adoc[]
+
+Success response (`202 Accepted`) is always the same, whether the address exists, is already
+verified or is unknown:
+
+include::{snippets}/auth-resend-success/http-response.adoc[]
+
+include::{snippets}/auth-resend-success/response-fields.adoc[]
+
+The endpoint never reveals whether an account exists. Only an existing, unverified account
+receives a new token and mail; a verified or unknown address is a silent no-op. A malformed email
+is a `400` validation failure.
+
 === Login
 
-Verify credentials and obtain a JWT.
+Verify credentials and obtain a JWT for a verified account.
 
 include::{snippets}/auth-login-success/http-request.adoc[]
 
@@ -152,16 +216,21 @@ include::{snippets}/auth-login-success/http-response.adoc[]
 
 include::{snippets}/auth-login-success/response-fields.adoc[]
 
-Invalid credentials:
+Bad credentials (`401`):
 
 include::{snippets}/auth-login-invalid/http-response.adoc[]
+
+A correct password on an unverified account returns `403` with an `ErrorResponse` body. This is a
+handled `403`, not the empty-body security `403`:
+
+include::{snippets}/auth-login-unverified/http-response.adoc[]
 
 == Cities
 
 === List cities
 
 Public. Returns all cities sorted by `name` ascending. Use a city `id` as the `cityId` when creating
-an event.
+or editing an event.
 
 include::{snippets}/cities-list/http-request.adoc[]
 
@@ -176,7 +245,7 @@ include::{snippets}/cities-list/response-fields.adoc[]
 === List genres
 
 Public. Returns all genres sorted by `name` ascending. Use a genre `id` in the `genreIds` of a
-create-event request or as the `genreId` feed filter.
+create-event or patch-event request, or as the `genreId` feed filter.
 
 The `dev` profile seeds a starter set of genres (`Amapiano`, `Afro beats`, `Kwaito`, `House`,
 `hip-hop`, `jazz`, `Other`) from `src/main/resources/import.sql`. Production gets the reference data
@@ -206,7 +275,8 @@ include::{snippets}/events-create-success/request-fields.adoc[]
 
 `title` is required and accepts at most 255 characters; a longer title is rejected with `400`.
 
-`cityId` must reference an existing city (see <<_list_cities>>); an unknown id is rejected with `400`.
+`cityId` must reference an existing city (see <<_list_cities>>); an unknown id is rejected with
+`400`.
 
 `eventDate` must not be in the past: a value before the current instant is rejected with `400`
 (`eventDate must be in the future`). It is normalized to the SAST `+02:00` offset on storage and in
@@ -215,20 +285,23 @@ the response (for example `"2026-10-01T17:00:00Z"` is returned as `"2026-10-01T1
 `genreIds` is a required ordered list of genre ids, with **at least 1 and at most 3** entries.
 Omitting the field or sending an empty list is rejected with `400`
 (`genreIds: must contain at least 1 genre id`). Position 1 is the "main" genre by display convention
-only -- there is no separate main flag and no business rule attached to it. Every id must reference an
-existing genre (see <<_list_genres>>); an unknown id is rejected with `400`, as are duplicate ids and
-more than 3 ids.
+only -- there is no separate main flag and no business rule attached to it. Every id must reference
+an existing genre (see <<_list_genres>>); an unknown id is rejected with `400`, as are duplicate ids
+and more than 3 ids.
 
-Success response:
+Success response (`200`):
 
 include::{snippets}/events-create-success/http-response.adoc[]
 
 include::{snippets}/events-create-success/response-fields.adoc[]
 
 The response lists the genres in position order (`genres`: `genreId`, `genreName`, `position`) and
-repeats the position-1 entry as a convenience `mainGenre`. Because creating an event always supplies
-at least one genre, `mainGenre` is present for newly created events; it would only be `null` for a
-legacy event stored without any genres.
+repeats the position-1 entry as a convenience `mainGenre`. Every event has at least one genre, so
+`mainGenre` is **never null** in a response.
+
+`venueName` is the public name from the venue profile when one exists, otherwise the account name.
+`venueImageUrl` is the card-width URL of the profile's position-1 image, or `null` when the venue has
+no profile image.
 
 The response also includes an `images` array, empty immediately after creation. Each entry carries
 the image `id`, its `position` (1-3), the source image's `width` and `height` after its EXIF
@@ -276,6 +349,79 @@ Authenticated caller without the `VENUE` role (`403`, empty body):
 
 include::{snippets}/events-create-forbidden/http-response.adoc[]
 
+=== Get one event
+
+Public. Returns a single event by id, including past events. Direct links and the venue edit form
+both use this endpoint.
+
+include::{snippets}/events-get-by-id/http-request.adoc[]
+
+Path parameters:
+
+include::{snippets}/events-get-by-id/path-parameters.adoc[]
+
+Success response (`200`):
+
+include::{snippets}/events-get-by-id/http-response.adoc[]
+
+include::{snippets}/events-get-by-id/response-fields.adoc[]
+
+An unknown id is a `404` (`Event not found`):
+
+include::{snippets}/events-get-by-id-not-found/http-response.adoc[]
+
+A non-numeric `{id}` is a `400` (invalid path value), not a `500`.
+
+=== Update event
+
+Protected -- requires a JWT from the `VENUE` account that owns the event. This is a partial update:
+an absent field keeps its current value, and a present field is validated exactly like creation.
+
+include::{snippets}/events-patch/http-request.adoc[]
+
+Path parameters:
+
+include::{snippets}/events-patch/path-parameters.adoc[]
+
+Request fields (all optional):
+
+include::{snippets}/events-patch/request-fields.adoc[]
+
+`eventDate` must still be in the future when supplied. `cityId` must reference an existing city.
+`genreIds` replaces the whole list and must hold 1 to 3 distinct known ids. Send an empty string in
+`description` to blank it.
+
+Success response (`200`) is the updated event, in the same shape as <<_get_one_event>>:
+
+include::{snippets}/events-patch/http-response.adoc[]
+
+A validation failure is a `400`:
+
+include::{snippets}/events-patch-validation/http-response.adoc[]
+
+Ownership is hidden: another venue's event, or an unknown id, is a `404` (`Event not found`), never a
+`403`. The empty-body security `401`/`403` rules still apply to a missing token or a `USER` caller.
+
+=== Delete event
+
+Protected -- requires a JWT from the `VENUE` account that owns the event. This is a **hard delete**:
+the event row, its genre links and its image rows are removed. The image files are then deleted
+best-effort, so the call still returns `204` if that filesystem cleanup fails (a rare orphaned file
+may remain).
+
+include::{snippets}/events-delete/http-request.adoc[]
+
+Path parameters:
+
+include::{snippets}/events-delete/path-parameters.adoc[]
+
+Success response (`204 No Content`, empty body):
+
+include::{snippets}/events-delete/http-response.adoc[]
+
+Another venue's event, or an unknown id, is a `404` (`Event not found`), not a `403`. A missing token
+is the empty-body `401`; a `USER` caller is the empty-body `403`.
+
 === List events (feed)
 
 Public. Returns a paginated list of events, sorted by `eventDate` ascending. By default the feed is
@@ -288,14 +434,25 @@ Query parameters:
 include::{snippets}/events-list-success/query-parameters.adoc[]
 
 `upcoming` is a boolean that defaults to `true`. Set `upcoming=false` to include past events as
-well; the `eventDate` ordering is unchanged either way. `size` defaults to `10` and is silently
-capped at `50`: values above the cap are clamped to `50` (and values below `1` are clamped to `1`).
+well; the `eventDate` ordering is unchanged either way.
+
+Pagination is **validated, not capped**. `page` defaults to `0` and must be `>= 0`; `size` defaults
+to `10` and must be between `1` and `100` inclusive. An out-of-range value is rejected with `400`
+(`page must be 0 or greater` or `size must be between 1 and 100`); it is never silently clamped.
+
+A negative `page`:
+
+include::{snippets}/events-list-invalid-page/http-response.adoc[]
+
+A `size` above the maximum:
+
+include::{snippets}/events-list-invalid-size/http-response.adoc[]
 
 `cityId` and `genreId` are optional `Long` query parameters and compose with AND, as does
 `upcoming`. When supplied, only events in that city and/or carrying that genre are returned, and the
 pagination totals (`totalElements`, `totalPages`) are computed over the filtered set. An unknown
 `cityId` or `genreId` yields an empty page (`totalElements` and `totalPages` of `0`) rather than an
-error.
+error. A non-numeric query value is a `400`.
 
 Success response:
 
@@ -304,7 +461,8 @@ include::{snippets}/events-list-success/http-response.adoc[]
 include::{snippets}/events-list-success/response-fields.adoc[]
 
 Each event in `content` includes the same `images` array described in <<_event_images>>, ordered by
-`position` and empty when the venue has not uploaded any images.
+`position` and empty when the venue has not uploaded any images. It also carries `venueName` and
+`venueImageUrl`, and `mainGenre` is never null.
 
 ==== Filter by city
 
@@ -327,6 +485,27 @@ include::{snippets}/events-list-filtered-by-genre/http-request.adoc[]
 include::{snippets}/events-list-filtered-by-genre/http-response.adoc[]
 
 include::{snippets}/events-list-filtered-by-genre/response-fields.adoc[]
+
+=== My events
+
+Protected -- requires a JWT from a `VENUE` account. Returns only the authenticated venue's own
+events, past and future, sorted by `eventDate` ascending. The owner is taken from the principal;
+there is no venue id in the request.
+
+include::{snippets}/events-my-list/http-request.adoc[]
+
+Query parameters:
+
+include::{snippets}/events-my-list/query-parameters.adoc[]
+
+Pagination follows the same rule as the public feed: `page >= 0` and `1 <= size <= 100`, otherwise
+`400`. The response is the same Spring `Page` envelope and event shape as the feed.
+
+include::{snippets}/events-my-list/http-response.adoc[]
+
+include::{snippets}/events-my-list/response-fields.adoc[]
+
+A missing token is the empty-body `401`; a `USER` caller is the empty-body `403`.
 
 === Event filters
 
@@ -427,13 +606,156 @@ Delete errors:
 
 Handled image errors use the standard `ErrorResponse` shape described in <<_error_response>>.
 
+== Venues
+
+The venue endpoints manage the authenticated venue's own public profile and images. Every route is
+`VENUE`-only and resolves the owner from the authenticated principal, never from the request body.
+A `USER` caller is an empty-body `403`; no token is an empty-body `401`.
+
+=== Get my profile
+
+`GET /api/venues/me` returns the authenticated venue's profile. A venue account without a profile
+row is a `404` (`Venue profile not found`).
+
+include::{snippets}/venue-profile-get/http-request.adoc[]
+
+Response fields:
+
+include::{snippets}/venue-profile-get/response-fields.adoc[]
+
+The response never contains the account id, email or password hash.
+
+A missing profile:
+
+include::{snippets}/venue-profile-not-found/http-response.adoc[]
+
+=== Update my profile
+
+`PATCH /api/venues/me` is a partial update. Every field is optional; an absent field keeps its
+current value. The owner is always the authenticated account, and an id in the body is ignored.
+
+include::{snippets}/venue-profile-patch/http-request.adoc[]
+
+Request fields:
+
+include::{snippets}/venue-profile-patch/request-fields.adoc[]
+
+A present text field other than `description` must not be blank and must fit its maximum;
+otherwise the call is a `400`. An unknown `venueType` is also a `400`. A missing profile is a
+`404`.
+
+`venueType` is one of `BAR`, `CLUB`, `LIVE_MUSIC_VENUE`, `RESTAURANT`, `THEATRE`,
+`CONFERENCE_CENTRE`, `COMMUNITY_HALL`, `OUTDOOR`, `OTHER`. `OTHER` also marks a profile created by
+the production backfill.
+
+Response (`200`), in the same profile shape as <<_get_my_profile>>:
+
+include::{snippets}/venue-profile-patch/http-response.adoc[]
+
+Response fields:
+
+include::{snippets}/venue-profile-patch/response-fields.adoc[]
+
+=== Upload a profile image
+
+`POST /api/venues/me/images` consumes `multipart/form-data` with a single part named `file`. The
+same image rules as event images apply: JPEG or PNG decoded from the bytes, at most 10MB per file
+and 12MB per request, and at most 40 megapixels. The server stores derived JPEG variants.
+
+include::{snippets}/venue-image-upload/curl-request.adoc[]
+
+Request parts:
+
+include::{snippets}/venue-image-upload/request-parts.adoc[]
+
+Success response (`200`):
+
+include::{snippets}/venue-image-upload/http-response.adoc[]
+
+include::{snippets}/venue-image-upload/response-fields.adoc[]
+
+A venue has at most **3** images, with positions `1` to `3` and **no gaps**: each upload takes the
+first free position. A fourth image is a `409` (`A venue may have at most 3 images`):
+
+include::{snippets}/venue-image-limit/http-response.adoc[]
+
+Uploading without a profile is a `404`. A missing or empty part, undecodable bytes, an oversized
+image, or a non-JPEG/PNG format follows the same `400`/`413`/`415` rules as event images.
+
+=== Delete a profile image
+
+`DELETE /api/venues/me/images/{imageId}` deletes the image row and then removes its variant files
+best-effort, returning `204` even if that cleanup fails. The image is removed from the profile
+response either way.
+
+include::{snippets}/venue-image-delete/http-request.adoc[]
+
+Path parameters:
+
+include::{snippets}/venue-image-delete/path-parameters.adoc[]
+
+Success response (`204`, empty body):
+
+include::{snippets}/venue-image-delete/http-response.adoc[]
+
+An image that does not belong to the authenticated venue, or an unknown image id, is a `404`; the
+endpoint never confirms that another venue's image exists. A missing profile is also a `404`.
+
+=== My venue events
+
+`GET /api/venues/me/events` is documented under <<_my_events>>.
+
+== Contact
+
+=== Submit a contact message
+
+Public -- no token is required. `POST /api/contact` stores a contact-form submission and sends a
+best-effort notification to the site inbox. A notification failure does not fail the request.
+
+include::{snippets}/contact-create/http-request.adoc[]
+
+Request fields:
+
+include::{snippets}/contact-create/request-fields.adoc[]
+
+`category` is one of `COMPLAINT`, `IMPROVEMENT`, `QUERY`, `SITE_PROBLEM`, `CONTENT_REPORT`,
+`ACCOUNT_HELP`, `VENUE_PARTNERSHIP`. It is parsed case-insensitively after trimming. An unknown
+category is a `400` with a field-specific message:
+
+include::{snippets}/contact-invalid-category/http-response.adoc[]
+
+Field limits: `category` max 32 characters, `name` max 255, `email` well formed and max 255,
+`message` max 5000. A blank required field, a malformed email or an over-limit value is a `400`.
+
+Success response (`201 Created`) is a fixed acknowledgement; the stored message is never echoed
+back:
+
+include::{snippets}/contact-create/http-response.adoc[]
+
+include::{snippets}/contact-create/response-fields.adoc[]
+
+An oversized request body (more than 16KB) is rejected before it is read, with `413`:
+
+include::{snippets}/contact-body-too-large/http-response.adoc[]
+
+Excessive submissions from one client IP return `429`; the default allowance is 5 requests per
+hour, reset by a fixed window:
+
+include::{snippets}/contact-rate-limited/http-response.adoc[]
+
+Both use the standard `ErrorResponse` body described in <<_error_response>>.
+
 == Notes
 
 * `passwordHash` is internal only and never returned by the API.
+* A registered account is unverified until the emailed token is exchanged; login is refused with a
+  body-carrying `403` until then.
 * The React dev server (`diwakae.ui`) proxies `/api` to this backend.
 * Request/response shapes are defined by `dto/` records under each domain (`auth/dto/`,
-  `event/dto/`, `city/dto/`, `genre/dto/`); DB entities are `user/User.java`, `city/City.java`,
-  `genre/Genre.java`, `event/Event.java` and the `event/EventGenre.java` join entity.
+  `event/dto/`, `venue/dto/`, `contact/dto/`, `city/dto/`, `genre/dto/`); DB entities include
+  `user/User.java`, `city/City.java`, `genre/Genre.java`, `event/Event.java`,
+  `event/EventGenre.java`, `venue/VenueProfile.java`, `venue/VenueImage.java`,
+  `contact/ContactMessage.java` and `auth/EmailVerificationToken.java`.
 * An event's genres are stored in the `event_genres` join table with an explicit `position`
   (unique per event and genre, and unique per event and position). `position` is display order only.
 * `id` values are auto-increment `Long`s.

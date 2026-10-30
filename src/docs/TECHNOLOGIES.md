@@ -89,6 +89,13 @@ from the integration tests with Spring REST Docs. Write the narrative in
 `build/docs/asciidoc/index.html`. [`API.md`](API.md) is a short index pointing at it. Because the
 examples come from the tests, the docs build fails if the API and the documentation disagree.
 
+The MVP2 document covers registration with email verification (`/api/auth/register`,
+`/api/auth/verify`, `/api/auth/resend`), the unverified-login `403`, public event detail, event
+patch and hard delete, the authenticated venue's own event list, venue profiles and profile images,
+and the public contact form. Pagination is documented as validated (`page >= 0`,
+`1 <= size <= 100`), not capped. The venue-profile endpoints and the contact error paths are backed
+by generated snippets too.
+
 ## What is Vite?
 
 Vite is a fast frontend build tool and dev server (an alternative to webpack/CRA). It serves modules via native ES modules during development (near-instant startup and hot reload) and bundles for production with Rollup.
