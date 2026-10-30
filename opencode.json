@@ -5,6 +5,7 @@
     { "action": "tool.use", "resource": "read:**/.env", "effect": "deny" },
     { "action": "tool.use", "resource": "read:**/*.env", "effect": "deny" },
     { "action": "tool.use", "resource": "read:**/*.env.example", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:**/run-diwakae.sh", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:git push *", "effect": "deny" }
   ]
 }
