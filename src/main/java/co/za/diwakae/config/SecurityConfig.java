@@ -52,6 +52,9 @@ public class SecurityConfig {
                         // Event ownership is enforced by diwakae-event; these rules only prove the
                         // caller is a VENUE.
                         .requestMatchers(HttpMethod.POST, "/api/events/*/images").hasRole("VENUE")
+                        // Reorder is narrower than the wildcard below and uses PUT, so it cannot
+                        // shadow it: `/images/*` only ever matches DELETE.
+                        .requestMatchers(HttpMethod.PUT, "/api/events/*/images/order").hasRole("VENUE")
                         .requestMatchers(HttpMethod.DELETE, "/api/events/*/images/*").hasRole("VENUE")
                         // Single-event edit and delete. These only prove the caller is a VENUE; that
                         // the event belongs to this venue is an EventService rule and stays there.
@@ -120,7 +123,7 @@ public class SecurityConfig {
         if (!allowedOriginPatterns.isEmpty()) {
             configuration.setAllowedOriginPatterns(allowedOriginPatterns);
         }
-        configuration.setAllowedMethods(List.of("GET", "POST", "PATCH", "DELETE"));
+        configuration.setAllowedMethods(List.of("GET", "POST", "PATCH", "PUT", "DELETE"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type"));
         // Origins are explicit allow-list entries, so we must not send credentials; never
         // combine allowCredentials(true) with a wildcard origin.

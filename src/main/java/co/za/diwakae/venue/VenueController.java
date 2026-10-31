@@ -2,6 +2,7 @@ package co.za.diwakae.venue;
 
 import co.za.diwakae.auth.AuthenticatedUser;
 import co.za.diwakae.venue.dto.VenueCreateRequest;
+import co.za.diwakae.venue.dto.VenueImageOrderRequest;
 import co.za.diwakae.venue.dto.VenueImageResponse;
 import co.za.diwakae.venue.dto.VenueProfileRequest;
 import co.za.diwakae.venue.dto.VenueProfileResponse;
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
@@ -79,6 +81,16 @@ public class VenueController {
             @AuthenticationPrincipal AuthenticatedUser venue) {
         VenueImageResponse image = venueService.addImage(venueId, venue.id(), file);
         return ResponseEntity.status(HttpStatus.CREATED).body(image);
+    }
+
+    @PutMapping("/{venueId}/images/order")
+    @PreAuthorize("hasRole('VENUE')")
+    public ResponseEntity<VenueProfileResponse> reorderImages(
+            @PathVariable Long venueId,
+            @Valid @RequestBody VenueImageOrderRequest request,
+            @AuthenticationPrincipal AuthenticatedUser venue) {
+        return ResponseEntity.ok(
+                venueService.reorderImages(venueId, venue.id(), request.imageIds()));
     }
 
     @DeleteMapping("/{venueId}/images/{imageId}")

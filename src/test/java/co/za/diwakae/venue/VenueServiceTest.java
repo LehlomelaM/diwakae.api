@@ -507,6 +507,148 @@ class VenueServiceTest {
     }
 
     @Test
+    void deleteImage_fromTheMiddleRenumbersTheRemainingImagesWithoutAGap() {
+        VenueProfile profile = profile();
+        VenueImage first = image(profile, 8L, "venues/9/first", (short) 1, 1000, 500);
+        VenueImage second = image(profile, 9L, "venues/9/second", (short) 2, 1000, 500);
+        VenueImage third = image(profile, 10L, "venues/9/third", (short) 3, 1000, 500);
+        profile.getImages().addAll(List.of(first, second, third));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
+
+        venueService.deleteImage(PROFILE_ID, 9L, ACCOUNT_ID);
+
+        assertThat(profile.getImages()).extracting(VenueImage::getPosition)
+                .containsExactly((short) 1, (short) 2);
+        assertThat(first.getPosition()).isEqualTo((short) 1);
+        assertThat(third.getPosition()).isEqualTo((short) 2);
+        verify(venueImageRepository).saveAndFlush(third);
+    }
+
+    @Test
+    void deleteImage_ofPositionOnePromotesTheNextImageToTheCover() {
+        VenueProfile profile = profile();
+        VenueImage first = image(profile, 8L, "venues/9/first", (short) 1, 1000, 500);
+        VenueImage second = image(profile, 9L, "venues/9/second", (short) 2, 1000, 500);
+        VenueImage third = image(profile, 10L, "venues/9/third", (short) 3, 1000, 500);
+        profile.getImages().addAll(List.of(first, second, third));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
+
+        venueService.deleteImage(PROFILE_ID, 8L, ACCOUNT_ID);
+
+        assertThat(second.getPosition()).isEqualTo((short) 1);
+        assertThat(third.getPosition()).isEqualTo((short) 2);
+    }
+
+    @Test
+    void reorderImages_appliesTheExactRequestedOrder() {
+        VenueProfile profile = profile();
+        VenueImage first = image(profile, 8L, "venues/9/first", (short) 1, 1000, 500);
+        VenueImage second = image(profile, 9L, "venues/9/second", (short) 2, 1000, 500);
+        VenueImage third = image(profile, 10L, "venues/9/third", (short) 3, 1000, 500);
+        profile.getImages().addAll(List.of(first, second, third));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
+
+        VenueProfile reordered = profile();
+        reordered.getImages().addAll(List.of(
+                image(reordered, 10L, "venues/9/third", (short) 1, 1000, 500),
+                image(reordered, 8L, "venues/9/first", (short) 2, 1000, 500),
+                image(reordered, 9L, "venues/9/second", (short) 3, 1000, 500)));
+        given(venueProfileRepository.findWithImagesById(PROFILE_ID))
+                .willReturn(Optional.of(reordered));
+
+        VenueProfileResponse response =
+                venueService.reorderImages(PROFILE_ID, ACCOUNT_ID, List.of(10L, 8L, 9L));
+
+        assertThat(response.images()).extracting(image -> image.id())
+                .containsExactly(10L, 8L, 9L);
+        assertThat(response.images()).extracting(image -> image.position())
+                .containsExactly(1, 2, 3);
+        verify(venueImageRepository).deleteAllByVenueId(PROFILE_ID);
+        verify(venueImageRepository).insertWithId(
+                10L, PROFILE_ID, "venues/9/third", (short) 1, 1000, 500, third.getCreatedAt());
+        verify(venueImageRepository).insertWithId(
+                8L, PROFILE_ID, "venues/9/first", (short) 2, 1000, 500, first.getCreatedAt());
+        verify(venueImageRepository).insertWithId(
+                9L, PROFILE_ID, "venues/9/second", (short) 3, 1000, 500, second.getCreatedAt());
+    }
+
+    @Test
+    void reorderImages_rejectsDuplicates() {
+        VenueProfile profile = profile();
+        profile.getImages().addAll(List.of(
+                image(profile, 8L, "venues/9/first", (short) 1, 1000, 500),
+                image(profile, 9L, "venues/9/second", (short) 2, 1000, 500)));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
+
+        assertThatThrownBy(() -> venueService.reorderImages(
+                PROFILE_ID, ACCOUNT_ID, List.of(8L, 8L)))
+                .isInstanceOf(InvalidVenueImageOrderException.class)
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("duplicates");
+
+        verify(venueImageRepository, never()).deleteAllByVenueId(any());
+    }
+
+    @Test
+    void reorderImages_rejectsTheWrongCount() {
+        VenueProfile profile = profile();
+        profile.getImages().addAll(List.of(
+                image(profile, 8L, "venues/9/first", (short) 1, 1000, 500),
+                image(profile, 9L, "venues/9/second", (short) 2, 1000, 500)));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
+
+        assertThatThrownBy(() -> venueService.reorderImages(
+                PROFILE_ID, ACCOUNT_ID, List.of(8L)))
+                .isInstanceOf(InvalidVenueImageOrderException.class)
+                .hasMessageContaining("exactly");
+    }
+
+    @Test
+    void reorderImages_rejectsAnIdFromAnotherVenue() {
+        VenueProfile profile = profile();
+        profile.getImages().addAll(List.of(
+                image(profile, 8L, "venues/9/first", (short) 1, 1000, 500),
+                image(profile, 9L, "venues/9/second", (short) 2, 1000, 500)));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
+
+        assertThatThrownBy(() -> venueService.reorderImages(
+                PROFILE_ID, ACCOUNT_ID, List.of(8L, 99L)))
+                .isInstanceOf(InvalidVenueImageOrderException.class)
+                .hasMessageContaining("this venue");
+    }
+
+    @Test
+    void reorderImages_rejectsAnEmptyList() {
+        VenueProfile profile = profile();
+        profile.getImages().add(image(profile, 8L, "venues/9/first", (short) 1, 1000, 500));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
+
+        assertThatThrownBy(() -> venueService.reorderImages(PROFILE_ID, ACCOUNT_ID, List.of()))
+                .isInstanceOf(InvalidVenueImageOrderException.class)
+                .hasMessageContaining("empty");
+    }
+
+    @Test
+    void reorderImages_throws404ForAnotherAccountsVenue() {
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, OTHER_ACCOUNT_ID))
+                .willReturn(Optional.empty());
+
+        assertThatThrownBy(() -> venueService.reorderImages(
+                PROFILE_ID, OTHER_ACCOUNT_ID, List.of(8L)))
+                .isInstanceOf(VenueProfileNotFoundException.class)
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        verify(venueImageRepository, never()).deleteAllByVenueId(any());
+    }
+
+    @Test
     void deleteImage_throws404ForAnImageOnAnotherVenueOfTheSameAccount() {
         VenueProfile profile = profile(ACCOUNT_ID, SECOND_PROFILE_ID, "Other Venue");
         given(venueProfileRepository.findByIdAndUserId(SECOND_PROFILE_ID, ACCOUNT_ID))

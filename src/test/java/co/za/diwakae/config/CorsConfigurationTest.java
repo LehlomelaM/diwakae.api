@@ -51,10 +51,11 @@ class CorsConfigurationTest {
     }
 
     @Test
-    void allowedMethods_includePatchForVenueProfileAndDeleteForImageRemoval() {
+    void allowedMethods_includePutForImageReordering() {
         CorsConfiguration configuration =
                 configFor(List.of("http://localhost:5173"), List.of());
 
-        assertThat(configuration.getAllowedMethods()).containsExactly("GET", "POST", "PATCH", "DELETE");
+        assertThat(configuration.getAllowedMethods())
+                .containsExactly("GET", "POST", "PATCH", "PUT", "DELETE");
     }
 }

@@ -106,6 +106,14 @@ public class VenueImage {
         return position;
     }
 
+    /** Moves this image to another display position, preserving the entity's 1..3 invariant. */
+    void setPosition(short position) {
+        if (position < MIN_POSITION || position > MAX_POSITION) {
+            throw new IllegalArgumentException("position must be between 1 and 3");
+        }
+        this.position = position;
+    }
+
     public int getWidth() {
         return width;
     }

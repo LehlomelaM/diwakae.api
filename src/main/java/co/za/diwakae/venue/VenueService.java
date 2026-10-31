@@ -27,11 +27,13 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -231,7 +233,10 @@ public class VenueService implements VenueSummaryProvider {
 
                     profile.getImages().remove(image);
                     venueImageRepository.delete(image);
+                    // Flush first: the row must leave the unique (venue_id, position) index before
+                    // the remaining rows can move down into its slot.
                     venueImageRepository.flush();
+                    renumberImages(profile);
                     return image.getObjectKey();
                 }),
                 "deleteImage transaction returned no result");
@@ -239,6 +244,49 @@ public class VenueService implements VenueSummaryProvider {
         // The row delete has committed; files are removed afterwards, best-effort. A failure here
         // must not turn a completed delete into a 500.
         deleteImageFilesBestEffort(objectKey);
+    }
+
+    /**
+     * Replaces the venue's image order with {@code imageIds}.
+     *
+     * <p>The list must name every image of this venue exactly once; empty, duplicate, short, long or
+     * foreign lists are rejected with 400. Position {@code 1} becomes the venue's cover image, the
+     * one event cards show. Another account's venue is a 404.</p>
+     */
+    @Transactional
+    public VenueProfileResponse reorderImages(Long venueId, Long accountId, List<Long> imageIds) {
+        VenueProfile profile = venueProfileRepository.findByIdAndUserId(venueId, accountId)
+                .orElseThrow(VenueProfileNotFoundException::new);
+        List<VenueImage> images = imagesByPosition(profile);
+        List<Long> requestedOrder = validateImageOrder(imageIds, images);
+
+        if (requestedOrder.equals(images.stream().map(VenueImage::getId).toList())) {
+            return toResponse(profile);
+        }
+
+        Map<Long, VenueImage> byId = images.stream()
+                .collect(Collectors.toMap(VenueImage::getId, Function.identity()));
+
+        // A reorder on a full page is a permutation with no free position: any single-row move
+        // would transiently duplicate a (venue_id, position) value, and the CHECK rejects the
+        // usual high-offset trick because positions must stay in 1..3. Free every slot by deleting
+        // the rows, then re-insert them with their original ids in the requested order.
+        venueImageRepository.deleteAllByVenueId(venueId);
+        for (int index = 0; index < requestedOrder.size(); index++) {
+            VenueImage image = byId.get(requestedOrder.get(index));
+            venueImageRepository.insertWithId(
+                    image.getId(),
+                    venueId,
+                    image.getObjectKey(),
+                    (short) (index + 1),
+                    image.getWidth(),
+                    image.getHeight(),
+                    image.getCreatedAt());
+        }
+
+        VenueProfile reordered = venueProfileRepository.findWithImagesById(venueId)
+                .orElseThrow(VenueProfileNotFoundException::new);
+        return toResponse(reordered);
     }
 
     @Override
@@ -293,6 +341,54 @@ public class VenueService implements VenueSummaryProvider {
             }
         }
         throw new VenueImageLimitException(IMAGE_LIMIT_MESSAGE);
+    }
+
+    /**
+     * Compacts the remaining images back onto positions 1..N in their existing order. The caller
+     * has already flushed the delete, so the lowest free slot is available; walking upwards means
+     * each move targets a slot the previous move vacated.
+     */
+    private void renumberImages(VenueProfile profile) {
+        List<VenueImage> remaining = imagesByPosition(profile);
+        short position = VenueImage.MIN_POSITION;
+        for (VenueImage image : remaining) {
+            if (image.getPosition() != position) {
+                image.setPosition(position);
+                venueImageRepository.saveAndFlush(image);
+            }
+            position++;
+        }
+    }
+
+    private static List<VenueImage> imagesByPosition(VenueProfile profile) {
+        return profile.getImages().stream()
+                .sorted(Comparator.comparingInt(VenueImage::getPosition))
+                .toList();
+    }
+
+    private static List<Long> validateImageOrder(List<Long> imageIds, List<VenueImage> images) {
+        if (imageIds == null || imageIds.isEmpty()) {
+            throw new InvalidVenueImageOrderException("imageIds: must not be empty");
+        }
+        if (imageIds.stream().anyMatch(Objects::isNull)) {
+            throw new InvalidVenueImageOrderException("imageIds: must not contain null");
+        }
+        if (new HashSet<>(imageIds).size() != imageIds.size()) {
+            throw new InvalidVenueImageOrderException("imageIds: must not contain duplicates");
+        }
+        if (imageIds.size() != images.size()) {
+            throw new InvalidVenueImageOrderException(
+                    "imageIds: must list exactly " + images.size() + " image(s)");
+        }
+
+        Set<Long> ownedIds = images.stream()
+                .map(VenueImage::getId)
+                .collect(Collectors.toSet());
+        if (!ownedIds.equals(Set.copyOf(imageIds))) {
+            throw new InvalidVenueImageOrderException(
+                    "imageIds: must list only this venue's images");
+        }
+        return List.copyOf(imageIds);
     }
 
     private void deleteImageFilesBestEffort(String objectKey) {

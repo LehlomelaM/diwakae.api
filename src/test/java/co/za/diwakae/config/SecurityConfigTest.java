@@ -36,6 +36,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -278,6 +279,40 @@ class SecurityConfigTest {
                 .andExpect(content().string(AnyPathProbeController.BODY));
     }
 
+    /**
+     * Photo reorder. The venue path is covered by {@code /api/venues/**}; the event path needs its
+     * own rule so a logged-in non-venue cannot reorder another venue's photos.
+     */
+    static Stream<Arguments> imageReorderRequests() {
+        return Stream.of(
+                arguments("/api/venues/1/images/order"),
+                arguments("/api/events/1/images/order"));
+    }
+
+    @ParameterizedTest(name = "PUT {0}")
+    @MethodSource("imageReorderRequests")
+    void imageReorder_returns401WithoutToken(String path) throws Exception {
+        probeMvc().perform(put(path))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @ParameterizedTest(name = "PUT {0}")
+    @MethodSource("imageReorderRequests")
+    void imageReorder_returns403ForNonVenueToken(String path) throws Exception {
+        probeMvc().perform(put(path)
+                        .header("Authorization", "Bearer " + token(Role.USER, "user@example.com")))
+                .andExpect(status().isForbidden());
+    }
+
+    @ParameterizedTest(name = "PUT {0}")
+    @MethodSource("imageReorderRequests")
+    void imageReorder_isReachableForVenueToken(String path) throws Exception {
+        probeMvc().perform(put(path)
+                        .header("Authorization", "Bearer " + token(Role.VENUE, "venue@example.com")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(AnyPathProbeController.BODY));
+    }
+
     @Test
     void getActuatorHealth_isReachableWithoutToken() throws Exception {
         mockMvc.perform(get("/actuator/health"))
@@ -383,6 +418,18 @@ class SecurityConfigTest {
                 .andExpect(header().string("Access-Control-Allow-Headers", containsString("Content-Type")));
     }
 
+    @Test
+    void corsPreflight_allowsPutFromAllowedOrigin() throws Exception {
+        mockMvc.perform(options("/api/venues/1/images/order")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "PUT")
+                        .header("Access-Control-Request-Headers", "Authorization, Content-Type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(header().string("Access-Control-Allow-Methods", containsString("PUT")))
+                .andExpect(header().string("Access-Control-Allow-Headers", containsString("Content-Type")));
+    }
+
     /**
      * The real production security filter chain in front of a catch-all probe handler. A 200 proves
      * the URL rule permits the exact method and path; a 401 or 403 proves it does not. The shared
@@ -470,7 +517,8 @@ class SecurityConfigTest {
         static final String BODY = "probe-ok";
 
         @RequestMapping(value = "/**",
-                method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PATCH, RequestMethod.DELETE})
+                method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PATCH,
+                        RequestMethod.PUT, RequestMethod.DELETE})
         String probe() {
             return BODY;
         }

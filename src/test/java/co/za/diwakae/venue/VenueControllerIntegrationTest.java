@@ -57,6 +57,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -113,6 +114,12 @@ class VenueControllerIntegrationTest {
             fieldWithPath("postalCode").description("Postal code, at most 16 characters").optional().type(JsonFieldType.STRING),
             fieldWithPath("venueType").description("Venue type; defaults to `OTHER` when omitted").optional().type(JsonFieldType.STRING),
             fieldWithPath("description").description("Free-text venue description").optional().type(JsonFieldType.STRING)
+    };
+
+    private static final FieldDescriptor[] VENUE_IMAGE_ORDER_REQUEST = new FieldDescriptor[] {
+            fieldWithPath("imageIds").description(
+                    "Complete set of this venue page's image ids in the desired display order; "
+                            + "the first id becomes position 1, the cover shown on event cards")
     };
 
     private static final FieldDescriptor[] VENUE_IMAGE_RESPONSE = new FieldDescriptor[] {
@@ -214,6 +221,16 @@ class VenueControllerIntegrationTest {
 
     private VenueProfile profile(User owner) {
         return profile(owner, "The Venue");
+    }
+
+    private VenueImage storedImage(VenueProfile profile, short position) {
+        return venueImageRepository.save(VenueImage.create(
+                profile,
+                "venues/" + profile.getId() + "/" + UUID.randomUUID(),
+                position,
+                1000,
+                500,
+                Instant.now()));
     }
 
     private static void clearMediaRoot() {
@@ -703,13 +720,7 @@ class VenueControllerIntegrationTest {
 
         mockMvc.perform(delete("/api/venues/{venueId}/images/{imageId}", profile.getId(), image.getId())
                         .header(HttpHeaders.AUTHORIZATION, token(venue)))
-                .andExpect(status().isNoContent())
-                .andDo(document("venue-image-delete",
-                        pathParameters(
-                                parameterWithName("venueId")
-                                        .description("Identifier of the venue page that owns the image"),
-                                parameterWithName("imageId")
-                                        .description("Identifier of the venue image to delete"))));
+                .andExpect(status().isNoContent());
 
         assertThat(venueImageRepository.count()).isZero();
         assertThat(files).noneMatch(Files::exists);
@@ -761,6 +772,190 @@ class VenueControllerIntegrationTest {
         mockMvc.perform(delete("/api/venues/{venueId}/images/{imageId}", profile.getId(), 999999L)
                         .header(HttpHeaders.AUTHORIZATION, token(venue)))
                 .andExpect(status().isNotFound());
+    }
+
+    // -------------------------------------------------------- delete order
+
+    @Test
+    void deleteImage_fromTheMiddleRenumbersTheRemainingImagesTo1ToN() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+        VenueImage first = storedImage(profile, (short) 1);
+        VenueImage second = storedImage(profile, (short) 2);
+        VenueImage third = storedImage(profile, (short) 3);
+
+        mockMvc.perform(delete("/api/venues/{venueId}/images/{imageId}", profile.getId(), second.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(venue)))
+                .andExpect(status().isNoContent())
+                .andDo(document("venue-image-delete",
+                        pathParameters(
+                                parameterWithName("venueId")
+                                        .description("Identifier of the venue page that owns the image"),
+                                parameterWithName("imageId")
+                                        .description("Identifier of the venue image to delete"))));
+
+        List<VenueImage> remaining = venueImageRepository.findAll().stream()
+                .sorted(Comparator.comparingInt(VenueImage::getPosition))
+                .toList();
+        assertThat(remaining).extracting(VenueImage::getId)
+                .containsExactly(first.getId(), third.getId());
+        assertThat(remaining).extracting(VenueImage::getPosition)
+                .containsExactly((short) 1, (short) 2);
+
+        mockMvc.perform(get("/api/venues/{venueId}", profile.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.images.length()").value(2))
+                .andExpect(jsonPath("$.images[0].id").value(first.getId()))
+                .andExpect(jsonPath("$.images[0].position").value(1))
+                .andExpect(jsonPath("$.images[1].id").value(third.getId()))
+                .andExpect(jsonPath("$.images[1].position").value(2))
+                .andDo(document("venue-image-delete-renumbered",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page whose remaining images were renumbered")),
+                        responseFields(VENUE_PROFILE_RESPONSE)));
+    }
+
+    @Test
+    void deleteImage_ofPositionOnePromotesTheNextImageToPositionOne() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+        VenueImage first = storedImage(profile, (short) 1);
+        VenueImage second = storedImage(profile, (short) 2);
+        VenueImage third = storedImage(profile, (short) 3);
+
+        mockMvc.perform(delete("/api/venues/{venueId}/images/{imageId}", profile.getId(), first.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(venue)))
+                .andExpect(status().isNoContent());
+
+        List<VenueImage> remaining = venueImageRepository.findAll().stream()
+                .sorted(Comparator.comparingInt(VenueImage::getPosition))
+                .toList();
+        assertThat(remaining).extracting(VenueImage::getId)
+                .containsExactly(second.getId(), third.getId());
+        assertThat(remaining).extracting(VenueImage::getPosition)
+                .containsExactly((short) 1, (short) 2);
+    }
+
+    // ------------------------------------------------------------- reorder
+
+    @Test
+    void reorderImages_appliesTheExactOrderAndMakesTheFirstImageTheCover() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+        VenueImage first = storedImage(profile, (short) 1);
+        VenueImage second = storedImage(profile, (short) 2);
+        VenueImage third = storedImage(profile, (short) 3);
+
+        mockMvc.perform(put("/api/venues/{venueId}/images/order", profile.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + third.getId() + "," + first.getId() + ","
+                                + second.getId() + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.images.length()").value(3))
+                .andExpect(jsonPath("$.images[0].id").value(third.getId()))
+                .andExpect(jsonPath("$.images[0].position").value(1))
+                .andExpect(jsonPath("$.images[1].id").value(first.getId()))
+                .andExpect(jsonPath("$.images[1].position").value(2))
+                .andExpect(jsonPath("$.images[2].id").value(second.getId()))
+                .andExpect(jsonPath("$.images[2].position").value(3))
+                .andDo(document("venue-image-reorder",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page that owns the images")),
+                        requestFields(VENUE_IMAGE_ORDER_REQUEST),
+                        responseFields(VENUE_PROFILE_RESPONSE)));
+
+        Map<Long, VenueSummary> summaries = venueService.summariesFor(List.of(profile.getId()));
+        assertThat(summaries.get(profile.getId()).imageUrl())
+                .isEqualTo("/media/" + third.getObjectKey() + "-480.jpg");
+    }
+
+    @Test
+    void reorderImages_rejectsDuplicates() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+        VenueImage first = storedImage(profile, (short) 1);
+        VenueImage second = storedImage(profile, (short) 2);
+        VenueImage third = storedImage(profile, (short) 3);
+
+        mockMvc.perform(put("/api/venues/{venueId}/images/order", profile.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + first.getId() + "," + first.getId() + ","
+                                + second.getId() + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("duplicates")))
+                .andDo(document("venue-image-reorder-invalid",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page that owns the images")),
+                        responseFields(ERROR_RESPONSE)));
+
+        assertThat(venueImageRepository.findById(third.getId())).isPresent();
+    }
+
+    @Test
+    void reorderImages_rejectsTheWrongCount() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+        VenueImage first = storedImage(profile, (short) 1);
+        storedImage(profile, (short) 2);
+        storedImage(profile, (short) 3);
+
+        mockMvc.perform(put("/api/venues/{venueId}/images/order", profile.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + first.getId() + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("exactly")));
+    }
+
+    @Test
+    void reorderImages_rejectsAnIdThatIsNotOneOfThisVenuesPhotos() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+        VenueImage first = storedImage(profile, (short) 1);
+        VenueImage second = storedImage(profile, (short) 2);
+        storedImage(profile, (short) 3);
+
+        mockMvc.perform(put("/api/venues/{venueId}/images/order", profile.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + first.getId() + "," + second.getId() + ",999999]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("this venue")));
+    }
+
+    @Test
+    void reorderImages_rejectsAnEmptyList() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+        storedImage(profile, (short) 1);
+
+        mockMvc.perform(put("/api/venues/{venueId}/images/order", profile.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("empty")));
+    }
+
+    @Test
+    void reorderImages_returns404ForAnotherAccountsVenue() throws Exception {
+        User owner = venueUser();
+        VenueProfile profile = profile(owner);
+        VenueImage first = storedImage(profile, (short) 1);
+        VenueImage second = storedImage(profile, (short) 2);
+        VenueImage third = storedImage(profile, (short) 3);
+        User other = venueUser();
+
+        mockMvc.perform(put("/api/venues/{venueId}/images/order", profile.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(other))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + second.getId() + "," + first.getId() + ","
+                                + third.getId() + "]}"))
+                .andExpect(status().isNotFound());
+
+        assertThat(venueImageRepository.findAll()).hasSize(3);
     }
 
     // ----------------------------------------------------------- provider
