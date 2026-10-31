@@ -39,7 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Prod-parity integration test: boots the real {@code prod} profile against a throwaway
  * {@code postgres:18} container and proves the deployment wiring end to end — Flyway applies
- * V1..V8 before Hibernate {@code validate} runs, the migrated schema (including the event-image,
+ * V1..V10 before Hibernate {@code validate} runs, the migrated schema (including the event-image,
  * venue-profile, email-verification and contact-message tables) serves the seeded reference data,
  * actuator stays public, the H2 console is off, CORS honours the configured origin, and
  * role-protected event creation persists.
@@ -102,22 +102,23 @@ class ProductionProfileIntegrationTest {
     }
 
     @Test
-    void flyway_hasAppliedAllEightMigrations() {
+    void flyway_hasAppliedAllTenMigrations() {
         assertThat(flyway)
                 .as("Flyway auto-configuration must be active under the prod profile")
                 .isNotNull();
 
         Integer applied = jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM flyway_schema_history", Integer.class);
-        assertThat(applied).isEqualTo(8);
+        assertThat(applied).isEqualTo(10);
     }
 
     @Test
     void venueProfileSchema_matchesTheMigration() {
+        // V9 drops the one-profile-per-account rule; the account FK must survive with its cascade.
         assertThat(jdbcTemplate.queryForList("""
                 SELECT conname FROM pg_constraint WHERE conrelid = 'venue_profiles'::regclass
                 """, String.class))
-                .contains("venue_profiles_user_id_key");
+                .doesNotContain("venue_profiles_user_id_key");
 
         assertThat(jdbcTemplate.queryForList("""
                 SELECT conname FROM pg_constraint WHERE conrelid = 'venue_images'::regclass
@@ -137,6 +138,34 @@ class ProductionProfileIntegrationTest {
                 """, String.class);
         assertThat(imageDeleteAction).as("venue_images.venue_id FK must cascade deletes")
                 .isEqualTo("c");
+    }
+
+    @Test
+    void eventsSchema_requiresTheVenueProfileAndDropsTheAccountLink() {
+        Integer requiredVenueProfileColumns = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'events'
+                  AND column_name = 'venue_profile_id' AND is_nullable = 'NO'
+                """, Integer.class);
+        assertThat(requiredVenueProfileColumns)
+                .as("V10 makes events.venue_profile_id NOT NULL")
+                .isEqualTo(1);
+
+        Integer accountVenueColumns = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'events'
+                  AND column_name = 'venue_id'
+                """, Integer.class);
+        assertThat(accountVenueColumns)
+                .as("V10 drops the old events.venue_id account link")
+                .isZero();
+
+        Integer index = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM pg_indexes
+                WHERE schemaname = 'public' AND tablename = 'events'
+                  AND indexname = 'idx_events_venue_profile_id'
+                """, Integer.class);
+        assertThat(index).isEqualTo(1);
     }
 
     @Test
@@ -266,6 +295,7 @@ class ProductionProfileIntegrationTest {
     void eventCreation_enforcesRolesAndPersistsForVenue() throws Exception {
         String userToken = verifiedToken(USER_EMAIL, "USER", null);
         String venueToken = verifiedToken(VENUE_EMAIL, "VENUE", "Prod Venue");
+        Long venueProfileId = createVenueProfile(VENUE_EMAIL, "Prod Venue");
 
         Long cityId = firstId(getBody("/api/cities"));
         Long genreId = firstId(getBody("/api/genres"));
@@ -275,8 +305,9 @@ class ProductionProfileIntegrationTest {
                 .withHour(19).withMinute(0).withSecond(0).withNano(0);
         String eventJson = """
                 {"title":"%s","description":"Created against the prod profile on PostgreSQL.",
-                 "cityId":%d,"eventDate":"%s","genreIds":[%d]}"""
-                .formatted(EVENT_TITLE, cityId, eventDate.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), genreId);
+                 "cityId":%d,"venueId":%d,"eventDate":"%s","genreIds":[%d]}"""
+                .formatted(EVENT_TITLE, cityId, venueProfileId,
+                        eventDate.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), genreId);
 
         mockMvc.perform(post("/api/events")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -295,13 +326,15 @@ class ProductionProfileIntegrationTest {
                         .content(eventJson))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.title").value(EVENT_TITLE))
-                .andExpect(jsonPath("$.cityId").value(cityId.intValue()));
+                .andExpect(jsonPath("$.cityId").value(cityId.intValue()))
+                .andExpect(jsonPath("$.venueId").value(venueProfileId.intValue()));
 
         mockMvc.perform(get("/api/events"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].title").value(EVENT_TITLE))
-                .andExpect(jsonPath("$.content[0].cityId").value(cityId.intValue()));
+                .andExpect(jsonPath("$.content[0].cityId").value(cityId.intValue()))
+                .andExpect(jsonPath("$.content[0].venueId").value(venueProfileId.intValue()));
     }
 
     /**
@@ -326,6 +359,24 @@ class ProductionProfileIntegrationTest {
                 .getResponse()
                 .getContentAsString();
         return JsonPath.read(response, "$.token");
+    }
+
+    /**
+     * V5 only backfills profiles for accounts that existed when it ran, so an account seeded after
+     * the migrations needs its venue page created explicitly before it can own events.
+     */
+    private Long createVenueProfile(String email, String venueName) {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        Long venueProfileId = jdbcTemplate.queryForObject("""
+                INSERT INTO venue_profiles (
+                    user_id, venue_name, contact_person, phone, street_address, suburb,
+                    postal_code, venue_type, description, created_at, updated_at)
+                SELECT id, ?, ?, '', '', '', '', 'OTHER', NULL, ?, ?
+                FROM users WHERE email = ?
+                RETURNING id
+                """, Long.class, venueName, venueName, now, now, email);
+        assertThat(venueProfileId).as("venue profile seeded for %s", email).isNotNull();
+        return venueProfileId;
     }
 
     private String getBody(String uri) throws Exception {

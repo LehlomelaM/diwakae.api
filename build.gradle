@@ -125,6 +125,8 @@ tasks.register('verifyBootJar') {
 			'BOOT-INF/classes/db/migration/V6__email_verification.sql',
 			'BOOT-INF/classes/db/migration/V7__events_event_date_index.sql',
 			'BOOT-INF/classes/db/migration/V8__contact_messages.sql',
+			'BOOT-INF/classes/db/migration/V9__venue_profile_multi.sql',
+			'BOOT-INF/classes/db/migration/V10__events_require_venue_profile.sql',
 		]
 		def missing = []
 		if (!entries.any { it ==~ /BOOT-INF\/lib\/spring-boot-flyway-.*\.jar/ }) {
@@ -142,7 +144,7 @@ tasks.register('verifyBootJar') {
 					'Flyway auto-configuration ships in spring-boot-flyway (spring-boot-starter-flyway); ' +
 					'migrations live in src/main/resources/db/migration.')
 		}
-		logger.lifecycle("verifyBootJar: ${archiveFile.get().asFile.name} contains spring-boot-flyway and V1-V8 migrations")
+		logger.lifecycle("verifyBootJar: ${archiveFile.get().asFile.name} contains spring-boot-flyway and V1-V10 migrations")
 	}
 }
 
