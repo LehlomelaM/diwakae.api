@@ -278,6 +278,12 @@ include::{snippets}/events-create-success/request-fields.adoc[]
 `cityId` must reference an existing city (see <<_list_cities>>); an unknown id is rejected with
 `400`.
 
+`venueId` is required and identifies the venue page the event belongs to (`venue_profiles.id`), not
+the account id. The caller must own that page; a page owned by another account, or an unknown page,
+is rejected with `404` (`Venue not found`).
+
+include::{snippets}/events-create-foreign-venue/http-response.adoc[]
+
 `eventDate` must not be in the past: a value before the current instant is rejected with `400`
 (`eventDate must be in the future`). It is normalized to the SAST `+02:00` offset on storage and in
 the response (for example `"2026-10-01T17:00:00Z"` is returned as `"2026-10-01T19:00:00+02:00"`).
@@ -299,9 +305,9 @@ The response lists the genres in position order (`genres`: `genreId`, `genreName
 repeats the position-1 entry as a convenience `mainGenre`. Every event has at least one genre, so
 `mainGenre` is **never null** in a response.
 
-`venueName` is the public name from the venue profile when one exists, otherwise the account name.
-`venueImageUrl` is the card-width URL of the profile's position-1 image, or `null` when the venue has
-no profile image.
+`venueId` in a response is the owning venue page id. The account email is not returned. `venueName` is
+the public venue page name, or `null` when no venue summary is available. `venueImageUrl` is the
+card-width URL of the page's position-1 image, or `null` when the page has no image.
 
 The response also includes an `images` array, empty immediately after creation. Each entry carries
 the image `id`, its `position` (1-3), the source image's `width` and `height` after its EXIF
@@ -486,13 +492,17 @@ include::{snippets}/events-list-filtered-by-genre/http-response.adoc[]
 
 include::{snippets}/events-list-filtered-by-genre/response-fields.adoc[]
 
-=== My events
+=== Events for a venue page
 
-Protected -- requires a JWT from a `VENUE` account. Returns only the authenticated venue's own
-events, past and future, sorted by `eventDate` ascending. The owner is taken from the principal;
-there is no venue id in the request.
+Public -- requires **no token**. `GET /api/venues/{venueId}/events` returns the events that belong
+to one venue page, past and future, sorted by `eventDate` ascending. The page id is a path
+parameter; the caller does not have to own the page.
 
 include::{snippets}/events-my-list/http-request.adoc[]
+
+Path parameters:
+
+include::{snippets}/events-my-list/path-parameters.adoc[]
 
 Query parameters:
 
@@ -504,8 +514,6 @@ Pagination follows the same rule as the public feed: `page >= 0` and `1 <= size 
 include::{snippets}/events-my-list/http-response.adoc[]
 
 include::{snippets}/events-my-list/response-fields.adoc[]
-
-A missing token is the empty-body `401`; a `USER` caller is the empty-body `403`.
 
 === Event filters
 
@@ -608,49 +616,84 @@ Handled image errors use the standard `ErrorResponse` shape described in <<_erro
 
 == Venues
 
-The venue endpoints manage the authenticated venue's own public profile and images. Every route is
-`VENUE`-only and resolves the owner from the authenticated principal, never from the request body.
-A `USER` caller is an empty-body `403`; no token is an empty-body `401`.
+A `VENUE` account may own any number of venue pages. Each page has its own profile and its own
+images, and events belong to a page rather than to the account. Creating, listing and editing pages
+requires the `VENUE` role; a `USER` caller is an empty-body `403`, and no token is an empty-body
+`401`. Public venue reads need no token.
 
-=== Get my profile
+=== Create a venue page
 
-`GET /api/venues/me` returns the authenticated venue's profile. A venue account without a profile
-row is a `404` (`Venue profile not found`).
+`POST /api/venues` creates a new page owned by the authenticated account and returns `201 Created`.
+`venueName` is required; every other field is optional. `venueType` defaults to `OTHER` when
+omitted. There is no limit on how many pages one account may own.
 
-include::{snippets}/venue-profile-get/http-request.adoc[]
+include::{snippets}/venue-create/http-request.adoc[]
 
-Response fields:
+Request fields:
 
-include::{snippets}/venue-profile-get/response-fields.adoc[]
+include::{snippets}/venue-create/request-fields.adoc[]
+
+Success response (`201`):
+
+include::{snippets}/venue-create/http-response.adoc[]
+
+include::{snippets}/venue-create/response-fields.adoc[]
 
 The response never contains the account id, email or password hash.
 
-A missing profile:
+=== List my venue pages
 
-include::{snippets}/venue-profile-not-found/http-response.adoc[]
+`GET /api/venues` returns only the authenticated account's own venue pages, as a JSON array.
 
-=== Update my profile
+include::{snippets}/venue-list/http-request.adoc[]
 
-`PATCH /api/venues/me` is a partial update. Every field is optional; an absent field keeps its
-current value. The owner is always the authenticated account, and an id in the body is ignored.
+Success response:
+
+include::{snippets}/venue-list/http-response.adoc[]
+
+=== Get a public venue page
+
+`GET /api/venues/{venueId}` is public -- it requires **no token** -- and returns one venue page,
+including its images ordered by `position`. An unknown id is a `404` (`Venue profile not found`).
+
+include::{snippets}/venue-public-get/http-request.adoc[]
+
+Path parameters:
+
+include::{snippets}/venue-public-get/path-parameters.adoc[]
+
+Success response (`200`):
+
+include::{snippets}/venue-public-get/http-response.adoc[]
+
+include::{snippets}/venue-public-get/response-fields.adoc[]
+
+=== Update a venue page
+
+`PATCH /api/venues/{venueId}` is a partial update for the owning account. Every field is optional;
+an absent field keeps its current value, and an id in the body is ignored. Another account's page,
+or an unknown id, is a `404`, never a `403`.
 
 include::{snippets}/venue-profile-patch/http-request.adoc[]
+
+Path parameters:
+
+include::{snippets}/venue-profile-patch/path-parameters.adoc[]
 
 Request fields:
 
 include::{snippets}/venue-profile-patch/request-fields.adoc[]
 
 A present text field other than `description` must not be blank and must fit its maximum;
-otherwise the call is a `400`. A missing profile is a `404`.
+otherwise the call is a `400`.
 
 `venueType` is one of `BAR`, `CLUB`, `LIVE_MUSIC_VENUE`, `RESTAURANT`, `THEATRE`,
-`COMMUNITY_HALL`, `OUTDOOR`, `OTHER`. `OTHER` also marks a profile created by the production
-backfill.
+`COMMUNITY_HALL`, `OUTDOOR`, `OTHER`. `OTHER` also marks a page created by the production backfill.
 
 An unknown or removed `venueType` value is rejected with `400`: Jackson cannot bind an enum name
 that is not in the `VenueType` enum.
 
-Response (`200`), in the same profile shape as <<_get_my_profile>>:
+Response (`200`), in the same page shape as <<_get_a_public_venue_page>>:
 
 include::{snippets}/venue-profile-patch/http-response.adoc[]
 
@@ -658,37 +701,45 @@ Response fields:
 
 include::{snippets}/venue-profile-patch/response-fields.adoc[]
 
-=== Upload a profile image
+=== Upload a venue page image
 
-`POST /api/venues/me/images` consumes `multipart/form-data` with a single part named `file`. The
-same image rules as event images apply: JPEG or PNG decoded from the bytes, at most 10MB per file
-and 12MB per request, and at most 40 megapixels. The server stores derived JPEG variants.
+`POST /api/venues/{venueId}/images` consumes `multipart/form-data` with a single part named `file`.
+Only the owning account may upload to the page. The same image rules as event images apply: JPEG or
+PNG decoded from the bytes, at most 10MB per file and 12MB per request, and at most 40 megapixels.
+The server stores derived JPEG variants, and a successful upload returns `201 Created`.
 
 include::{snippets}/venue-image-upload/curl-request.adoc[]
+
+Path parameters:
+
+include::{snippets}/venue-image-upload/path-parameters.adoc[]
 
 Request parts:
 
 include::{snippets}/venue-image-upload/request-parts.adoc[]
 
-Success response (`200`):
+Success response (`201`):
 
 include::{snippets}/venue-image-upload/http-response.adoc[]
 
 include::{snippets}/venue-image-upload/response-fields.adoc[]
 
-A venue has at most **3** images, with positions `1` to `3` and **no gaps**: each upload takes the
-first free position. A fourth image is a `409` (`A venue may have at most 3 images`):
+Photos are limited to **three per venue page**, with positions `1` to `3` and **no gaps**: each
+upload takes the first free position on that page. A fourth image on the same page is a `409`
+(`A venue may have at most 3 images`); filling one page does not block another page owned by the
+same account.
 
 include::{snippets}/venue-image-limit/http-response.adoc[]
 
-Uploading without a profile is a `404`. A missing or empty part, undecodable bytes, an oversized
-image, or a non-JPEG/PNG format follows the same `400`/`413`/`415` rules as event images.
+Another account's page, or an unknown page, is a `404`. A missing or empty part, undecodable bytes,
+an oversized image, or a non-JPEG/PNG format follows the same `400`/`413`/`415` rules as event
+images.
 
-=== Delete a profile image
+=== Delete a venue page image
 
-`DELETE /api/venues/me/images/{imageId}` deletes the image row and then removes its variant files
-best-effort, returning `204` even if that cleanup fails. The image is removed from the profile
-response either way.
+`DELETE /api/venues/{venueId}/images/{imageId}` deletes the image from the owning page and then
+removes its variant files best-effort, returning `204` even if that cleanup fails. The image is
+removed from the page response either way.
 
 include::{snippets}/venue-image-delete/http-request.adoc[]
 
@@ -700,12 +751,10 @@ Success response (`204`, empty body):
 
 include::{snippets}/venue-image-delete/http-response.adoc[]
 
-An image that does not belong to the authenticated venue, or an unknown image id, is a `404`; the
-endpoint never confirms that another venue's image exists. A missing profile is also a `404`.
+Another account's page, an image on a different page of the same account, or an unknown image id is
+a `404`; the endpoint never confirms that another page's image exists.
 
-=== My venue events
-
-`GET /api/venues/me/events` is documented under <<_my_events>>.
+The public event list for a page is documented under <<_events_for_a_venue_page>>.
 
 == Contact
 

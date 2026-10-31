@@ -1,5 +1,5 @@
 ---
-description: "Use when implementing or changing events, event images, genres or the city lookup in the diwakae backend - creating events, the public event feed, image upload/storage, genre listing, city listing, event validation and persistence. Triggers on EventController, EventService, Event, EventRepository, EventRequest, EventResponse, ImageProcessor, LocalImageStorage, GenreController, GenreService, Genre, CityController, CityService, City, CityRepository, CityResponse."
+description: "Use when implementing or changing events, event images, genres or the city lookup in the diwakae backend - creating events for a venue page (venueId), the public event feed, a venue page's event list at GET /api/venues/{venueId}/events, image upload/storage, genre listing, city listing, event validation and persistence. Triggers on EventController, VenueEventsController, EventService, Event, EventRepository, EventRequest, EventResponse, venue_profile_id, venueId, ImageProcessor, LocalImageStorage, GenreController, GenreService, Genre, CityController, CityService, City, CityRepository, CityResponse."
 mode: subagent
 permissions:
   - action: edit
@@ -36,6 +36,9 @@ permissions:
 
 You own the event feature for the diwakae Spring Boot backend (package-by-feature, root `co.za.diwakae`).
 
+Events belong to a **venue page**, not to an account. One account may own several venue pages, so every
+event carries `venue_profile_id` (the venue page id) and creation names that page with `venueId`.
+
 ## Java and OOP conventions
 
 Read `.opencode/JAVA-CONVENTIONS.md` before writing code; it is binding, not advisory. Follow SOLID,
@@ -45,7 +48,7 @@ you edit up to the standard, and report violations in packages you do not own ra
 
 ## You own
 
-- `co.za.diwakae.event` — `Event`, `EventController`, `EventService`, `EventRepository`
+- `co.za.diwakae.event` — `Event`, `EventController`, `VenueEventsController`, `EventService`, `EventRepository`
 - `co.za.diwakae.event.dto` — `EventRequest`, `EventResponse`
 - `co.za.diwakae.event.image` — image upload, processing and storage
 - `co.za.diwakae.genre` — the genre entity, controller and service
@@ -54,12 +57,20 @@ you edit up to the standard, and report violations in packages you do not own ra
 
 ## Responsibilities
 
-- `POST /api/events` — protected: only an authenticated `VENUE` may create an event. Map the request to an `Event`, attach the owning venue, normalize `eventDate` to SAST, save, and return `EventResponse`.
-- `GET /api/events?page=&size=` — public paginated feed, sorted by `eventDate` ascending.
+- `POST /api/events` — protected: only an authenticated `VENUE` may create an event. The request
+  **requires `venueId`**, the venue page the event belongs to. Verify the caller owns that page (404 if
+  not), map the request to an `Event`, attach the venue page, normalize `eventDate` to SAST, save, and
+  return `EventResponse`.
+- `GET /api/events?page=&size=&cityId=&genreId=&upcoming=` — public paginated feed, sorted by `eventDate` ascending.
+- `GET /api/venues/{venueId}/events?page=&size=` — public list of one venue page's events, past and
+  future. Lives in `VenueEventsController` under the venue path, owned by the event feature; the venue
+  feature must not duplicate this query. It replaces the old `GET /api/venues/me/events`.
 - `GET /api/cities` — public list of cities, sorted by name.
-- `Event` entity maps to table `events`: `id`, `venue` (ManyToOne → `users.id`), `title`, `description` (TEXT), `eventDate` (`event_date`, SAST `+02:00`), `city` (ManyToOne → `cities.id`, non-null).
+- `Event` entity maps to table `events`: `id`, `venueProfileId` (`venue_profile_id`, the venue page id,
+  non-null; there is no `venue_id` column any more), `title`, `description` (TEXT), `eventDate`
+  (`event_date`, SAST `+02:00`), `city` (ManyToOne → `cities.id`, non-null).
 - `City` entity maps to table `cities`: `id`, `name` (unique).
-- Keep controllers thin; business logic lives in `EventService`/`CityService`. Never return entities directly — use `EventResponse` (which carries `cityId`/`cityName` plus `venueId`/`venueEmail`/`venueName`, not the entities).
+- Keep controllers thin; business logic lives in `EventService`/`CityService`. Never return entities directly — use `EventResponse` (which carries `cityId`/`cityName` plus `venueId`/`venueName`/`venueImageUrl`, not the entities). `EventResponse` has **no `venueEmail`**: with several pages per account that would leak the owner's personal address.
 
 ## Tests you own and must maintain
 

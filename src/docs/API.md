@@ -26,21 +26,27 @@ The endpoint summaries below are a quick index only. The rendered document is th
 | `DELETE` | `/api/events/{eventId}/images/{imageId}` | `VENUE` role; owning venue only | `EventControllerIntegrationTest` |
 | `GET` | `/api/events?page=&size=&cityId=&genreId=&upcoming=` | Public | `EventControllerIntegrationTest` |
 | `GET` | `/api/events/filters` | Public | `EventControllerIntegrationTest` |
-| `GET` | `/api/venues/me` | `VENUE` role | `VenueControllerIntegrationTest` |
-| `PATCH` | `/api/venues/me` | `VENUE` role | `VenueControllerIntegrationTest` |
-| `POST` | `/api/venues/me/images` | `VENUE` role (`multipart/form-data`, part `file`) | `VenueControllerIntegrationTest` |
-| `DELETE` | `/api/venues/me/images/{imageId}` | `VENUE` role; owning venue only | `VenueControllerIntegrationTest` |
-| `GET` | `/api/venues/me/events?page=&size=` | `VENUE` role; own events, past and future | `EventControllerIntegrationTest` |
+| `POST` | `/api/venues` | `VENUE` role; `201`, `venueName` required | `VenueControllerIntegrationTest` |
+| `GET` | `/api/venues` | `VENUE` role; the caller's own venue pages | `VenueControllerIntegrationTest` |
+| `GET` | `/api/venues/{venueId}` | Public | `VenueControllerIntegrationTest` |
+| `PATCH` | `/api/venues/{venueId}` | `VENUE` role; owning account only | `VenueControllerIntegrationTest` |
+| `POST` | `/api/venues/{venueId}/images` | `VENUE` role; owning account only (`multipart/form-data`, part `file`); `201` | `VenueControllerIntegrationTest` |
+| `DELETE` | `/api/venues/{venueId}/images/{imageId}` | `VENUE` role; owning account and page only | `VenueControllerIntegrationTest` |
+| `GET` | `/api/venues/{venueId}/events?page=&size=` | Public; that venue page's events, past and future | `EventControllerIntegrationTest` |
 | `POST` | `/api/contact` | Public; `201` | `ContactControllerIntegrationTest` |
 | `GET` | `/actuator/health` | Public | `HealthEndpointIntegrationTest` |
 
 The event feed returns upcoming events by default; pass `upcoming=false` to include past events.
 `size` defaults to `10`. Pagination is validated, not capped: `page` must be `>= 0` and `size` must
 be between `1` and `100`, otherwise the request is a `400`. The same rule applies to
-`/api/venues/me/events`.
+`/api/venues/{venueId}/events`.
 
-Event responses include `venueName` (the venue profile's public name when available, otherwise the
-account name) and `venueImageUrl` (the profile's position-1 image at card width, or `null`).
+Creating an event requires `venueId`, the venue page the event belongs to; the caller must own that
+page, otherwise the request is a `404`.
+
+Event responses use `venueId` as the **venue page** id (`venue_profiles.id`), not the account id.
+The account email is no longer returned. `venueName` is the venue page's public name (or `null` when no
+summary is available), and `venueImageUrl` is the page's position-1 image at card width, or `null`.
 `mainGenre` is never null in a response.
 
 Event responses include an `images` array (empty when none): each image has `id`, `position`
@@ -51,11 +57,13 @@ request; an event has at most 3 images. Only the `VENUE` that owns the event may
 its images. Deletion removes the image first and cleans up stored files best-effort, so it still
 returns `204` even if that cleanup fails (a rare orphaned file may remain).
 
-Venue profiles are `VENUE`-only and resolved from the principal. A venue has at most 3 profile
-images at positions 1-3 with no gaps; a fourth image is a `409`, and another venue's image is a
-`404`. `venueType` is one of `BAR`, `CLUB`, `LIVE_MUSIC_VENUE`, `RESTAURANT`, `THEATRE`,
-`COMMUNITY_HALL`, `OUTDOOR`, `OTHER`; an unknown or removed value is rejected with `400` because
-Jackson cannot bind an enum name that is not in `VenueType`.
+One `VENUE` account may own any number of venue pages. Creating, listing and editing pages is
+`VENUE`-only; reading a page is public. Only the owning account may update a page or manage its
+images, and another account's page is a `404`. Photos are limited to **3 per venue page** at
+positions 1-3 with no gaps; a fourth image is a `409`. `venueType` is one of `BAR`, `CLUB`,
+`LIVE_MUSIC_VENUE`, `RESTAURANT`, `THEATRE`, `COMMUNITY_HALL`, `OUTDOOR`, `OTHER`; an unknown or
+removed value is rejected with `400` because Jackson cannot bind an enum name that is not in
+`VenueType`.
 
 The public contact form accepts seven categories (`COMPLAINT`, `IMPROVEMENT`, `QUERY`,
 `SITE_PROBLEM`, `CONTENT_REPORT`, `ACCOUNT_HELP`, `VENUE_PARTNERSHIP`), is capped at 5000

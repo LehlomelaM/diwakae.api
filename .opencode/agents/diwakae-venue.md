@@ -1,5 +1,5 @@
 ---
-description: "Use when implementing or changing venue public profiles in the diwakae backend - the venue profile, its photos, GET/PATCH /api/venues/me, venue image upload and delete, the 3-image cap, and the venue's own event list. Triggers on VenueController, VenueService, VenueProfile, VenueProfileRepository, VenueImage, VenueImageRepository, VenueProfileRequest, VenueProfileResponse, /api/venues/me, venue_name, contact_person, venue_type, venue images."
+description: "Use when implementing or changing venue pages in the diwakae backend - creating and listing the venue pages an account owns (one account may own several), public read by venueId, PATCH /api/venues/{venueId}, venue image upload and delete under /api/venues/{venueId}/images, the per-venue 3-image cap, and a venue page's public event list. Triggers on VenueController, VenueService, VenueProfile, VenueProfileRepository, VenueImage, VenueImageRepository, VenueProfileRequest, VenueCreateRequest, VenueProfileResponse, /api/venues, /api/venues/{venueId}, venueId, multi-venue, venue_name, contact_person, venue_type, venue images."
 mode: subagent
 permissions:
   - action: edit
@@ -22,7 +22,11 @@ permissions:
     effect: allow
 ---
 
-You own the venue profile feature for the diwakae Spring Boot backend (package-by-feature, root `co.za.diwakae`).
+You own the venue page feature for the diwakae Spring Boot backend (package-by-feature, root `co.za.diwakae`).
+
+An **account owns pages, not a single profile**. One `VENUE` account may own several venue pages, each
+with its own name, address and photos. Every owner-scoped route therefore names the page with
+`{venueId}` and checks that the authenticated account owns that page. There is no `/api/venues/me`.
 
 ## Always reference the online docs
 
@@ -67,7 +71,7 @@ you edit up to the standard, and report violations in packages you do not own ra
 
 - `co.za.diwakae.venue` — `VenueController`, `VenueService`, `VenueProfile`, `VenueProfileRepository`,
   `VenueImage`, `VenueImageRepository`
-- `co.za.diwakae.venue.dto` — `VenueProfileRequest`, `VenueProfileResponse`
+- `co.za.diwakae.venue.dto` — `VenueCreateRequest`, `VenueProfileRequest`, `VenueProfileResponse`
 
 ## You do NOT own
 
@@ -76,30 +80,39 @@ you edit up to the standard, and report violations in packages you do not own ra
   `venues/{profileId}/{uuid}`. Request that change from `diwakae-event`; do not edit the file yourself.
 - `co.za.diwakae.config.SecurityConfig` and the `/api/venues/**` authorization rule — `diwakae-security`.
 - Flyway migrations (`venue_profiles`, `venue_images`) — `diwakae-deployment`.
-- The `GET /api/venues/me/events` query semantics beyond the venue scoping, and event serialization —
-  `diwakae-event`. Request the scoped endpoint rather than duplicating event logic.
+- `GET /api/venues/{venueId}/events` and event serialization — `diwakae-event`. That endpoint lives in
+  the event feature; request changes there rather than duplicating event logic.
 - The error contract — `diwakae-common`. The REST Docs contract — `diwakae-api-docs`.
 
 ## Responsibilities
 
-- `GET /api/venues/me` — return the authenticated venue's own profile. `VENUE` role only.
-- `PATCH /api/venues/me` — partial update of the profile: venue name, contact person, phone, street address,
-  suburb, postal code, venue type, description. Ignore or reject unknown fields; never trust a client-supplied
-  owner id. Resolve the profile from the authenticated principal, not from the request body.
-- `POST /api/venues/me/images` — multipart field `file`. Reuse the event image pipeline (validation, resize,
-  storage) but store under the venue prefix. Enforce a maximum of **three** images and assign `position`
-  1..3 with no gaps. Return 409 or 400 when the cap is reached, per the spec.
-- `DELETE /api/venues/me/images/{imageId}` — delete the row and the stored object. Reject images belonging
-  to another venue with 404, not 403.
-- `GET /api/venues/me/events?page=&size=` — the venue's own events, paged.
+- `POST /api/venues` — create a new venue page owned by the authenticated account. `VENUE` role only.
+  `venueName` is required; other fields are optional. Never trust a client-supplied owner id. Returns
+  `201 Created` with the created page.
+- `GET /api/venues` — list every venue page the authenticated account owns, as a JSON array. `VENUE`
+  role only. An account with no pages gets an empty array, not 404.
+- `GET /api/venues/{venueId}` — public read of one venue page. No token. Returning another account's
+  page is fine here, because the page is public.
+- `PATCH /api/venues/{venueId}` — partial update of one owned page: venue name, contact person, phone,
+  street address, suburb, postal code, venue type, description. Ignore or reject unknown fields; never
+  trust a client-supplied owner id. Resolve ownership from the authenticated principal. Another
+  account's page answers 404, not 403.
+- `POST /api/venues/{venueId}/images` — multipart field `file`. Reuse the event image pipeline
+  (validation, resize, storage) but store under the venue prefix. The cap of **three images is per
+  venue page**, not per account: an account with two pages may hold three images on each. Assign
+  `position` 1..3 with no gaps, and re-pack positions after a delete. Return the created image with
+  `201 Created`, and 409 or 400 when the cap is reached, per the spec.
+- `DELETE /api/venues/{venueId}/images/{imageId}` — delete the row and the stored object. Reject images
+  belonging to another page or another account with 404, not 403.
 - Keep controllers thin; business logic lives in `VenueService`. Never return entities directly — use DTOs.
 
 ## Tests you own and must maintain
 
 Under `src/test/java/co/za/diwakae/venue/`:
 
-- `VenueControllerIntegrationTest` — profile read/update, `VENUE`-only authorization (401/403),
-  validation errors, image upload/delete, the three-image cap, and cross-venue access returning 404.
+- `VenueControllerIntegrationTest` — create/list pages, public read by id, update, `VENUE`-only
+  authorization (401/403), validation errors, image upload/delete, the three-image cap per page, and
+  cross-venue access returning 404.
 - `VenueServiceTest` — unit coverage of `VenueService` as it grows.
 
 Any change to venue code requires a matching test change. Run `./gradlew test` before you consider the task done.
