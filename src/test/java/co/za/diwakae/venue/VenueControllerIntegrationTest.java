@@ -318,7 +318,9 @@ class VenueControllerIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value(containsString("venueName")));
+                .andExpect(jsonPath("$.message").value(containsString("venueName")))
+                .andDo(document("venue-create-missing-name",
+                        responseFields(ERROR_RESPONSE)));
     }
 
     @Test
@@ -400,7 +402,11 @@ class VenueControllerIntegrationTest {
         mockMvc.perform(get("/api/venues/{venueId}", 999999L)
                         .header(HttpHeaders.AUTHORIZATION, token(owner)))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.message").value("Venue profile not found"));
+                .andExpect(jsonPath("$.message").value("Venue profile not found"))
+                .andDo(document("venue-public-get-not-found",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page to read")),
+                        responseFields(ERROR_RESPONSE)));
     }
 
     @Test
@@ -528,7 +534,11 @@ class VenueControllerIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, token(other))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"venueName\":\"Hijacked\"}"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andDo(document("venue-patch-not-found",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page to update")),
+                        responseFields(ERROR_RESPONSE)));
 
         assertThat(venueProfileRepository.findById(profile.getId()))
                 .get()
@@ -607,6 +617,26 @@ class VenueControllerIntegrationTest {
 
         assertThat(venueImageRepository.count()).isEqualTo(3);
         assertThat(storedVariantCount()).isEqualTo(filesBeforeFourth);
+    }
+
+    @Test
+    void uploadImage_returns415ForAnUnsupportedDeclaredType() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+
+        mockMvc.perform(multipart("/api/venues/{venueId}/images", profile.getId())
+                        .file(new MockMultipartFile(
+                                "file", "upload.gif", MediaType.IMAGE_GIF_VALUE, jpegImage(600, 400)))
+                        .header(HttpHeaders.AUTHORIZATION, token(venue)))
+                .andExpect(status().isUnsupportedMediaType())
+                .andDo(document("venue-image-rejected",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page that owns the image")),
+                        requestParts(partWithName("file")
+                                .description("JPEG or PNG image, at most 10MB and 40 megapixels")),
+                        responseFields(ERROR_RESPONSE)));
+
+        assertThat(venueImageRepository.count()).isZero();
     }
 
     @Test

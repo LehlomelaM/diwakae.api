@@ -641,7 +641,8 @@ class EventControllerIntegrationTest {
                                 + ",\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":["
                                 + amapiano.getId() + "]}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value(containsString("venueId")));
+                .andExpect(jsonPath("$.message").value(containsString("venueId")))
+                .andDo(document("events-create-missing-venue", responseFields(ERROR_RESPONSE)));
     }
 
     @Test
