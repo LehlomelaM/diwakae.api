@@ -24,6 +24,7 @@ The endpoint summaries below are a quick index only. The rendered document is th
 | `DELETE` | `/api/events/{eventId}` | `VENUE` role; owning venue only; hard delete, `204` | `EventControllerIntegrationTest` |
 | `POST` | `/api/events/{eventId}/images` | `VENUE` role; owning venue only (`multipart/form-data`, part `file`) | `EventControllerIntegrationTest` |
 | `DELETE` | `/api/events/{eventId}/images/{imageId}` | `VENUE` role; owning venue only | `EventControllerIntegrationTest` |
+| `PUT` | `/api/events/{eventId}/images/order` | `VENUE` role; owning venue only; reorders photos | `EventControllerIntegrationTest` |
 | `GET` | `/api/events?page=&size=&cityId=&genreId=&upcoming=` | Public | `EventControllerIntegrationTest` |
 | `GET` | `/api/events/filters` | Public | `EventControllerIntegrationTest` |
 | `POST` | `/api/venues` | `VENUE` role; `201`, `venueName` required | `VenueControllerIntegrationTest` |
@@ -32,6 +33,7 @@ The endpoint summaries below are a quick index only. The rendered document is th
 | `PATCH` | `/api/venues/{venueId}` | `VENUE` role; owning account only | `VenueControllerIntegrationTest` |
 | `POST` | `/api/venues/{venueId}/images` | `VENUE` role; owning account only (`multipart/form-data`, part `file`); `201` | `VenueControllerIntegrationTest` |
 | `DELETE` | `/api/venues/{venueId}/images/{imageId}` | `VENUE` role; owning account and page only | `VenueControllerIntegrationTest` |
+| `PUT` | `/api/venues/{venueId}/images/order` | `VENUE` role; owning account and page only; reorders photos | `VenueControllerIntegrationTest` |
 | `GET` | `/api/venues/{venueId}/events?page=&size=` | Public; that venue page's events, past and future | `EventControllerIntegrationTest` |
 | `POST` | `/api/contact` | Public; `201` | `ContactControllerIntegrationTest` |
 | `GET` | `/actuator/health` | Public | `HealthEndpointIntegrationTest` |
@@ -52,15 +54,24 @@ summary is available), and `venueImageUrl` is the page's position-1 image at car
 Event responses include an `images` array (empty when none): each image has `id`, `position`
 (1-3), the source image's `width`/`height` after its EXIF orientation is applied (before
 resizing), and `variants` with `size` (`card`/`medium`/`large`), a relative `url`, and the
-variant's actual `width`/`height`. Uploads accept JPEG/PNG only, up to 10MB per file and 12MB per
-request; an event has at most 3 images. Only the `VENUE` that owns the event may upload or delete
-its images. Deletion removes the image first and cleans up stored files best-effort, so it still
-returns `204` even if that cleanup fails (a rare orphaned file may remain).
+variant's actual `width`/`height`. Position 1 is the cover image shown on event cards. Uploads
+accept JPEG/PNG only, up to 10MB per file and 12MB per request; an event has at most 3 images. Only
+the `VENUE` that owns the event may upload, delete or reorder its images. Deletion removes the
+image first and cleans up stored files best-effort, so it still returns `204` even if that cleanup
+fails (a rare orphaned file may remain), and renumbers the survivors to positions `1..N`.
+
+`PUT /api/events/{eventId}/images/order` and `PUT /api/venues/{venueId}/images/order` take
+`{"imageIds": [...]}` listing the complete set of photo ids in the desired order. The first id
+becomes position 1, the cover. The call returns the updated event or venue page; an empty list,
+duplicate ids, wrong count or an id not owned by that event/page is a `400`, and another account's
+resource is a `404`.
 
 One `VENUE` account may own any number of venue pages. Creating, listing and editing pages is
 `VENUE`-only; reading a page is public. Only the owning account may update a page or manage its
 images, and another account's page is a `404`. Photos are limited to **3 per venue page** at
-positions 1-3 with no gaps; a fourth image is a `409`. `venueType` is one of `BAR`, `CLUB`,
+positions 1-3 with no gaps; a fourth image is a `409`. Position 1 is the cover photo shown on event
+cards, and deleting a photo renumbers the survivors to `1..N` in their existing order. `venueType`
+is one of `BAR`, `CLUB`,
 `LIVE_MUSIC_VENUE`, `RESTAURANT`, `THEATRE`, `COMMUNITY_HALL`, `OUTDOOR`, `OTHER`; an unknown or
 removed value is rejected with `400` because Jackson cannot bind an enum name that is not in
 `VenueType`.

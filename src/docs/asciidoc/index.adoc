@@ -32,9 +32,9 @@ fails to build if the API and its documentation ever disagree.
   `http://localhost:5173`. The `dev` profile (the local default) additionally permits
   `http://localhost:*` through `app.cors.allowed-origin-patterns`, set in
   `application-dev.properties`, so the Vite dev server can use any local port; the concrete origin
-  is echoed back and a `*` wildcard is never used. Allowed methods are `GET`, `POST`, `PATCH` and
-  `DELETE`, allowed request headers are `Authorization` and `Content-Type`, and credentials are
-  disabled.
+  is echoed back and a `*` wildcard is never used. Allowed methods are `GET`, `POST`, `PATCH`,
+  `PUT` and `DELETE`, allowed request headers are `Authorization` and `Content-Type`, and
+  credentials are disabled.
 
 == Error response
 
@@ -49,8 +49,9 @@ statuses are:
 * `400` -- validation failures (the `message` joins each field as `field: message`), malformed
   request bodies, a path or query value that cannot be bound (for example a non-numeric `{id}`),
   over-length values, a past `eventDate`, a missing or empty `genreIds` list, unknown city/genre
-  ids, duplicate genre ids, more than three genres, invalid pagination, an unknown contact
-  category, and a blank venue-profile field.
+  ids, duplicate genre ids, more than three genres, invalid pagination, an invalid image order
+  (empty, duplicate, wrong count, or a foreign id), an unknown contact category, and a blank
+  venue-profile field.
 * `401` -- bad credentials (`Invalid credentials`). Requests rejected by Spring Security before
   reaching a controller also return `401`, but with an *empty* body (see <<_conventions>>).
 * `403` -- two different cases. A handled `403` carries an `ErrorResponse` body; today that is the
@@ -535,9 +536,10 @@ include::{snippets}/events-filters/response-fields.adoc[]
 
 === Event images
 
-Event images are venue-owned: only the authenticated `VENUE` that owns the event may upload or
-delete them. An event has at most **3** images, stored with the first free `position` from `1` to
-`3`; every event response includes an `images` array ordered by position (empty when none).
+Event images are venue-owned: only the authenticated `VENUE` that owns the event may upload,
+delete or reorder them. An event has at most **3** images, stored with the first free `position`
+from `1` to `3`; every event response includes an `images` array ordered by position (empty when
+none). Position 1 is the **cover image**, the one shown on event cards.
 
 ==== Upload an image
 
@@ -609,12 +611,45 @@ Success response (`204`, empty body):
 
 include::{snippets}/events-images-delete/http-response.adoc[]
 
+Deleting a photo **renumbers the survivors** to positions `1..N` in their existing order. The first
+remaining photo is always position 1, so deleting the cover promotes the next photo and event cards
+keep showing a picture.
+
 Delete errors:
 
 * `401` -- no token or an invalid token; empty body.
 * `403` -- the caller is not a `VENUE` (empty body), or is a `VENUE` that does not own the event
   (`You do not own this event`).
 * `404` -- the event or the image does not exist (`Event not found` / `Event image not found`).
+
+==== Reorder images
+
+`PUT /api/events/{eventId}/images/order` is owner-only. Send the complete set of that event's image
+ids in the desired order; the first id becomes position 1, the cover shown on event cards. The
+response is the updated event.
+
+include::{snippets}/events-image-reorder/http-request.adoc[]
+
+Path parameters:
+
+include::{snippets}/events-image-reorder/path-parameters.adoc[]
+
+Request fields:
+
+include::{snippets}/events-image-reorder/request-fields.adoc[]
+
+Success response (`200`):
+
+include::{snippets}/events-image-reorder/http-response.adoc[]
+
+include::{snippets}/events-image-reorder/response-fields.adoc[]
+
+An empty list, duplicate ids, the wrong number of ids, or an id that is not one of this event's
+photos is rejected with `400`:
+
+include::{snippets}/events-image-reorder-invalid/http-response.adoc[]
+
+Another account's event is a `404`.
 
 Handled image errors use the standard `ErrorResponse` shape described in <<_error_response>>.
 
@@ -741,9 +776,9 @@ include::{snippets}/venue-image-upload/http-response.adoc[]
 include::{snippets}/venue-image-upload/response-fields.adoc[]
 
 Photos are limited to **three per venue page**, with positions `1` to `3` and **no gaps**: each
-upload takes the first free position on that page. A fourth image on the same page is a `409`
-(`A venue may have at most 3 images`); filling one page does not block another page owned by the
-same account.
+upload takes the first free position on that page. Position 1 is the **cover photo**, the one shown
+on event cards. A fourth image on the same page is a `409` (`A venue may have at most 3 images`);
+filling one page does not block another page owned by the same account.
 
 include::{snippets}/venue-image-limit/http-response.adoc[]
 
@@ -769,8 +804,43 @@ Success response (`204`, empty body):
 
 include::{snippets}/venue-image-delete/http-response.adoc[]
 
+Deleting a photo **renumbers the survivors** to positions `1..N` in their existing order. The first
+remaining photo is always position 1, so deleting the cover promotes the next photo and event cards
+keep showing a picture. The updated page after a deletion from the middle:
+
+include::{snippets}/venue-image-delete-renumbered/http-response.adoc[]
+
 Another account's page, an image on a different page of the same account, or an unknown image id is
 a `404`; the endpoint never confirms that another page's image exists.
+
+=== Reorder venue page images
+
+`PUT /api/venues/{venueId}/images/order` is owner-only. Send the complete set of that page's image
+ids in the desired order; the first id becomes position 1, the **cover photo** shown on event
+cards. The response is the updated venue page.
+
+include::{snippets}/venue-image-reorder/http-request.adoc[]
+
+Path parameters:
+
+include::{snippets}/venue-image-reorder/path-parameters.adoc[]
+
+Request fields:
+
+include::{snippets}/venue-image-reorder/request-fields.adoc[]
+
+Success response (`200`):
+
+include::{snippets}/venue-image-reorder/http-response.adoc[]
+
+include::{snippets}/venue-image-reorder/response-fields.adoc[]
+
+An empty list, duplicate ids, the wrong number of ids, or an id that is not one of this page's
+photos is rejected with `400`:
+
+include::{snippets}/venue-image-reorder-invalid/http-response.adoc[]
+
+Another account's page is a `404`.
 
 The public event list for a page is documented under <<_events_for_a_venue_page>>.
 
