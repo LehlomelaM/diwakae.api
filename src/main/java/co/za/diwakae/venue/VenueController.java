@@ -1,10 +1,12 @@
 package co.za.diwakae.venue;
 
 import co.za.diwakae.auth.AuthenticatedUser;
+import co.za.diwakae.venue.dto.VenueCreateRequest;
 import co.za.diwakae.venue.dto.VenueImageResponse;
 import co.za.diwakae.venue.dto.VenueProfileRequest;
 import co.za.diwakae.venue.dto.VenueProfileResponse;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -20,15 +22,17 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.List;
+
 /**
- * The authenticated venue's own profile and images.
+ * Venue pages owned by the authenticated account, plus the public read of any venue page.
  *
- * <p>{@code /api/venues/**} is already VENUE-only in the security chain; the method annotations keep
- * that rule true even if the URL rule changes. The owner is always taken from the authenticated
- * principal, never from the request body.</p>
+ * <p>The owner is always taken from the authenticated principal, never from the request body.
+ * Owner-scoped routes answer 404 for another account's venue, so the endpoint never confirms that a
+ * page the caller cannot change exists.</p>
  */
 @RestController
-@RequestMapping("/api/venues/me")
+@RequestMapping("/api/venues")
 public class VenueController {
 
     private final VenueService venueService;
@@ -37,35 +41,53 @@ public class VenueController {
         this.venueService = venueService;
     }
 
+    @PostMapping
+    @PreAuthorize("hasRole('VENUE')")
+    public ResponseEntity<VenueProfileResponse> createVenue(
+            @Valid @RequestBody VenueCreateRequest request,
+            @AuthenticationPrincipal AuthenticatedUser venue) {
+        VenueProfileResponse created = venueService.createProfile(venue.id(), request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+    }
+
     @GetMapping
     @PreAuthorize("hasRole('VENUE')")
-    public ResponseEntity<VenueProfileResponse> getProfile(
+    public ResponseEntity<List<VenueProfileResponse>> getMyVenues(
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        return ResponseEntity.ok(venueService.getProfile(venue.id()));
+        return ResponseEntity.ok(venueService.getProfiles(venue.id()));
     }
 
-    @PatchMapping
+    @GetMapping("/{venueId}")
+    public ResponseEntity<VenueProfileResponse> getPublicVenue(@PathVariable Long venueId) {
+        return ResponseEntity.ok(venueService.getPublicProfile(venueId));
+    }
+
+    @PatchMapping("/{venueId}")
     @PreAuthorize("hasRole('VENUE')")
-    public ResponseEntity<VenueProfileResponse> updateProfile(
+    public ResponseEntity<VenueProfileResponse> updateVenue(
+            @PathVariable Long venueId,
             @Valid @RequestBody VenueProfileRequest request,
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        return ResponseEntity.ok(venueService.updateProfile(venue.id(), request));
+        return ResponseEntity.ok(venueService.updateProfile(venueId, venue.id(), request));
     }
 
-    @PostMapping(path = "/images", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PostMapping(path = "/{venueId}/images", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasRole('VENUE')")
     public ResponseEntity<VenueImageResponse> addImage(
+            @PathVariable Long venueId,
             @RequestPart("file") MultipartFile file,
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        return ResponseEntity.ok(venueService.addImage(venue.id(), file));
+        VenueImageResponse image = venueService.addImage(venueId, venue.id(), file);
+        return ResponseEntity.status(HttpStatus.CREATED).body(image);
     }
 
-    @DeleteMapping("/images/{imageId}")
+    @DeleteMapping("/{venueId}/images/{imageId}")
     @PreAuthorize("hasRole('VENUE')")
     public ResponseEntity<Void> deleteImage(
+            @PathVariable Long venueId,
             @PathVariable Long imageId,
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        venueService.deleteImage(venue.id(), imageId);
+        venueService.deleteImage(venueId, imageId, venue.id());
         return ResponseEntity.noContent().build();
     }
 }

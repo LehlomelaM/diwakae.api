@@ -17,31 +17,31 @@ import java.util.Optional;
 public interface EventRepository extends JpaRepository<Event, Long>, JpaSpecificationExecutor<Event> {
 
     @Override
-    @EntityGraph(attributePaths = {"venue", "city"})
+    @EntityGraph(attributePaths = "city")
     Page<Event> findAll(Specification<Event> spec, Pageable pageable);
 
     /**
-     * The single event view (detail and edit form). The owner and city are fetched with the row; the
-     * images and genres stay lazy and are loaded by the {@code SUBSELECT} fetches on the entity, so
-     * no collection is joined into a paginated query.
+     * The single event view (detail and edit form). The city is fetched with the row; the images
+     * and genres stay lazy and are loaded by the {@code SUBSELECT} fetches on the entity, so no
+     * collection is joined into a paginated query.
      */
-    @EntityGraph(attributePaths = {"venue", "city"})
+    @EntityGraph(attributePaths = "city")
     @Query("select e from Event e where e.id = :id")
-    Optional<Event> findWithVenueAndCityById(@Param("id") Long id);
+    Optional<Event> findWithCityById(@Param("id") Long id);
 
     /**
-     * A venue's own events, past and future. Only to-one associations are fetched into the page;
-     * collections use the entity's {@code SUBSELECT} fetches.
+     * A venue page's events, past and future. Only the to-one city association is fetched into the
+     * page; collections use the entity's {@code SUBSELECT} fetches.
      */
-    @EntityGraph(attributePaths = {"venue", "city"})
-    Page<Event> findByVenueId(Long venueId, Pageable pageable);
+    @EntityGraph(attributePaths = "city")
+    Page<Event> findByVenueProfileId(Long venueProfileId, Pageable pageable);
 
     /**
-     * Loads an event with its owner and images in one query for the image upload/delete paths.
-     * The feed relies on the {@code SUBSELECT} fetch on {@link Event#getImages()} instead, because
-     * joining a collection into a paginated query makes Hibernate paginate in memory.
+     * Loads an event with its images in one query for the image upload/delete paths. The feed
+     * relies on the {@code SUBSELECT} fetch on {@link Event#getImages()} instead, because joining a
+     * collection into a paginated query makes Hibernate paginate in memory.
      */
-    @EntityGraph(attributePaths = {"venue", "images"})
+    @EntityGraph(attributePaths = "images")
     @Query("select e from Event e where e.id = :id")
     Optional<Event> findWithImagesById(@Param("id") Long id);
 
@@ -51,7 +51,7 @@ public interface EventRepository extends JpaRepository<Event, Long>, JpaSpecific
      * the unique {@code (event_id, position)} constraint remains the database-level final guard.
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @EntityGraph(attributePaths = {"venue", "images"})
+    @EntityGraph(attributePaths = "images")
     @Query("select e from Event e where e.id = :id")
     Optional<Event> findWithImagesByIdForUpdate(@Param("id") Long id);
 

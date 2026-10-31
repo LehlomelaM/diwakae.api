@@ -21,11 +21,11 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * The public profile of one venue account. {@code userId} is the owning {@code users.id}; it is a
- * plain scalar rather than a {@code User} association so this feature never reaches into the user
- * feature's entity. Production keeps the foreign key; Hibernate only needs the column to validate.
+ * One public venue page. {@code userId} is the owning {@code users.id}; it is a plain scalar rather
+ * than a {@code User} association so this feature never reaches into the user feature's entity.
+ * Production keeps the foreign key, without a uniqueness rule: one account may own several venues.
  *
- * <p>The profile row is created by registration or the V5 backfill, never by a profile read.</p>
+ * <p>The profile row is created by {@code POST /api/venues} or the V5 backfill, never by a read.</p>
  */
 @Entity
 @Table(name = "venue_profiles")
@@ -35,7 +35,7 @@ public class VenueProfile {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "user_id", nullable = false, unique = true)
+    @Column(name = "user_id", nullable = false)
     private Long userId;
 
     @Column(name = "venue_name", nullable = false)

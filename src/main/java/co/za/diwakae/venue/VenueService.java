@@ -10,6 +10,7 @@ import co.za.diwakae.event.image.InvalidMediaKeyException;
 import co.za.diwakae.event.image.MediaStorageException;
 import co.za.diwakae.event.image.MediaUrlBuilder;
 import co.za.diwakae.event.image.ProcessedImage;
+import co.za.diwakae.venue.dto.VenueCreateRequest;
 import co.za.diwakae.venue.dto.VenueImageResponse;
 import co.za.diwakae.venue.dto.VenueImageVariantResponse;
 import co.za.diwakae.venue.dto.VenueProfileRequest;
@@ -34,12 +35,16 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Owns the venue profile rules and the read-only seam the event feed uses.
+ * Owns the venue page rules and the read-only seam the event feed uses.
+ *
+ * <p>One account may own several venue pages. Every owner-scoped operation resolves the page by its
+ * id and the authenticated account together, so another account's page answers 404 rather than 403
+ * and can never be modified.</p>
  *
  * <p>Uploads follow the event feature's three-phase pattern: a cheap read-only capacity/ownership
  * check, image processing and disk writes outside any transaction, then a short locked transaction
- * that re-checks capacity and inserts the row. A failure after the files were written removes them
- * best-effort.</p>
+ * that re-checks ownership/capacity and inserts the row. A failure after the files were written
+ * removes them best-effort.</p>
  */
 @Service
 public class VenueService implements VenueSummaryProvider {
@@ -78,21 +83,70 @@ public class VenueService implements VenueSummaryProvider {
         this.readOnlyTransactionTemplate.setReadOnly(true);
     }
 
-    /** The authenticated venue's own profile. A missing row is a 404; reads never create one. */
+    /**
+     * Creates one more venue page for the authenticated account. Only the name is required; the
+     * remaining required columns receive safe defaults until the venue edits them.
+     */
+    @Transactional
+    public VenueProfileResponse createProfile(Long accountId, VenueCreateRequest request) {
+        String venueName = requireText(request.venueName(), "venueName", MAX_NAME_LENGTH);
+        String contactPerson = request.contactPerson() == null
+                ? venueName
+                : requireText(request.contactPerson(), "contactPerson", MAX_NAME_LENGTH);
+        String phone = request.phone() == null
+                ? ""
+                : requireText(request.phone(), "phone", MAX_PHONE_LENGTH);
+        String streetAddress = request.streetAddress() == null
+                ? ""
+                : requireText(request.streetAddress(), "streetAddress", MAX_NAME_LENGTH);
+        String suburb = request.suburb() == null
+                ? ""
+                : requireText(request.suburb(), "suburb", MAX_NAME_LENGTH);
+        String postalCode = request.postalCode() == null
+                ? ""
+                : requireText(request.postalCode(), "postalCode", MAX_POSTAL_CODE_LENGTH);
+        VenueType venueType = request.venueType() == null ? VenueType.OTHER : request.venueType();
+        Instant now = Instant.now();
+
+        VenueProfile profile = new VenueProfile(
+                accountId,
+                venueName,
+                contactPerson,
+                phone,
+                streetAddress,
+                suburb,
+                postalCode,
+                venueType,
+                request.description(),
+                now,
+                now);
+        return toResponse(venueProfileRepository.save(profile));
+    }
+
+    /** Every venue page owned by the authenticated account. */
     @Transactional(readOnly = true)
-    public VenueProfileResponse getProfile(Long accountId) {
-        VenueProfile profile = venueProfileRepository.findByUserId(accountId)
+    public List<VenueProfileResponse> getProfiles(Long accountId) {
+        return venueProfileRepository.findByUserIdOrderByIdAsc(accountId).stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    /** One public venue page. It carries no account id, email or password hash. */
+    @Transactional(readOnly = true)
+    public VenueProfileResponse getPublicProfile(Long venueId) {
+        VenueProfile profile = venueProfileRepository.findWithImagesById(venueId)
                 .orElseThrow(VenueProfileNotFoundException::new);
         return toResponse(profile);
     }
 
     /**
-     * Partial update. Only fields present in the request change; the owner always comes from the
-     * authenticated account. Backfilled rows with empty strings remain readable and editable.
+     * Partial update of one owned venue page. Only fields present in the request change; the owner
+     * always comes from the authenticated account. Another account's page is a 404.
      */
     @Transactional
-    public VenueProfileResponse updateProfile(Long accountId, VenueProfileRequest request) {
-        VenueProfile profile = venueProfileRepository.findByUserId(accountId)
+    public VenueProfileResponse updateProfile(Long venueId, Long accountId,
+                                              VenueProfileRequest request) {
+        VenueProfile profile = venueProfileRepository.findByIdAndUserId(venueId, accountId)
                 .orElseThrow(VenueProfileNotFoundException::new);
 
         if (request.venueName() != null) {
@@ -127,20 +181,22 @@ public class VenueService implements VenueSummaryProvider {
         return toResponse(profile);
     }
 
-    public VenueImageResponse addImage(Long accountId, MultipartFile file) {
-        // Phase 1: a short read-only check so an unauthorised caller or a full profile never pays
-        // for decoding/resizing/disk writes.
-        VenueProfile profile = requireImageSlot(accountId);
+    public VenueImageResponse addImage(Long venueId, Long accountId, MultipartFile file) {
+        // Phase 1: a short read-only check so an unowned or full venue never pays for
+        // decoding/resizing/disk writes.
+        VenueProfile profile = requireImageSlot(venueId, accountId);
 
         // Phase 2: processing and disk writes happen outside any database transaction.
         ProcessedImage processed = imageProcessor.process(file);
         String objectKey = imageStorage.store(ImageNamespace.VENUES, profile.getId(), processed.variants());
 
         try {
-            // Phase 3: lock the profile row, re-check capacity and insert in one short transaction.
+            // Phase 3: lock the venue row, re-check ownership/capacity and insert in one short
+            // transaction.
             VenueImageResponse response = transactionTemplate.execute(status -> {
-                VenueProfile locked = venueProfileRepository.findByUserIdForUpdate(accountId)
+                VenueProfile locked = venueProfileRepository.findByIdForUpdate(venueId)
                         .orElseThrow(VenueProfileNotFoundException::new);
+                requireOwner(locked, accountId);
                 short position = nextFreePosition(locked);
 
                 VenueImage image = VenueImage.create(
@@ -162,10 +218,10 @@ public class VenueService implements VenueSummaryProvider {
         }
     }
 
-    public void deleteImage(Long accountId, Long imageId) {
+    public void deleteImage(Long venueId, Long imageId, Long accountId) {
         String objectKey = Objects.requireNonNull(
                 transactionTemplate.execute(status -> {
-                    VenueProfile profile = venueProfileRepository.findByUserId(accountId)
+                    VenueProfile profile = venueProfileRepository.findByIdAndUserId(venueId, accountId)
                             .orElseThrow(VenueProfileNotFoundException::new);
 
                     VenueImage image = profile.getImages().stream()
@@ -187,29 +243,44 @@ public class VenueService implements VenueSummaryProvider {
 
     @Override
     @Transactional(readOnly = true)
-    public Map<Long, VenueSummary> summariesFor(Collection<Long> venueAccountIds) {
-        if (venueAccountIds == null || venueAccountIds.isEmpty()) {
+    public Map<Long, VenueSummary> summariesFor(Collection<Long> venueProfileIds) {
+        if (venueProfileIds == null || venueProfileIds.isEmpty()) {
             return Map.of();
         }
-        Set<Long> ids = Set.copyOf(venueAccountIds);
+        Set<Long> ids = Set.copyOf(venueProfileIds);
         Map<Long, VenueSummary> summaries = new HashMap<>();
-        for (VenueProfile profile : venueProfileRepository.findByUserIdIn(ids)) {
-            summaries.put(profile.getUserId(), new VenueSummary(
+        for (VenueProfile profile : venueProfileRepository.findByIdIn(ids)) {
+            summaries.put(profile.getId(), new VenueSummary(
                     profile.getVenueName(),
                     cardImageUrl(profile).orElse(null)));
         }
         return Map.copyOf(summaries);
     }
 
-    private VenueProfile requireImageSlot(Long accountId) {
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isOwnedBy(Long venueProfileId, Long userId) {
+        if (venueProfileId == null || userId == null) {
+            return false;
+        }
+        return venueProfileRepository.existsByIdAndUserId(venueProfileId, userId);
+    }
+
+    private VenueProfile requireImageSlot(Long venueId, Long accountId) {
         return Objects.requireNonNull(
                 readOnlyTransactionTemplate.execute(status -> {
-                    VenueProfile profile = venueProfileRepository.findByUserId(accountId)
+                    VenueProfile profile = venueProfileRepository.findByIdAndUserId(venueId, accountId)
                             .orElseThrow(VenueProfileNotFoundException::new);
                     nextFreePosition(profile);
                     return profile;
                 }),
                 "requireImageSlot transaction returned no result");
+    }
+
+    private static void requireOwner(VenueProfile profile, Long accountId) {
+        if (!profile.getUserId().equals(accountId)) {
+            throw new VenueProfileNotFoundException();
+        }
     }
 
     private static short nextFreePosition(VenueProfile profile) {
@@ -286,7 +357,7 @@ public class VenueService implements VenueSummaryProvider {
     }
 
     private static String requireText(String value, String field, int maxLength) {
-        if (value.isBlank()) {
+        if (value == null || value.isBlank()) {
             throw new InvalidVenueProfileException(field + ": must not be blank");
         }
         if (value.length() > maxLength) {

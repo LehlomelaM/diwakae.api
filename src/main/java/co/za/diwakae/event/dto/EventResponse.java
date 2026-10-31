@@ -4,13 +4,14 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
- * Public event view. Carries only public venue data: the account id, the account email, the public
- * name and the profile image. Contact person, phone, address and the password hash never leave the
- * venue feature.
+ * Public event view. {@code venueId} is the venue page id ({@code venue_profiles.id}), not the
+ * owning account id; an account may own several venue pages. The account email is deliberately
+ * absent: with several venues per account it would disclose the owner's personal address.
  *
- * <p>{@code venueName} is the venue profile's public name when the profile is available, otherwise
- * the account's own name. {@code venueImageUrl} is the profile's position-1 image in card width, or
- * {@code null} when the venue has no image.</p>
+ * <p>{@code venueName} is the venue profile's public name. It is {@code null} only when no venue
+ * summary is available (for example when the venue feature publishes no provider).
+ * {@code venueImageUrl} is the profile's position-1 image in card width, or {@code null} when the
+ * venue has no image.</p>
  */
 public record EventResponse(
         Long id,
@@ -20,7 +21,6 @@ public record EventResponse(
         Long cityId,
         String cityName,
         Long venueId,
-        String venueEmail,
         String venueName,
         String venueImageUrl,
         List<EventGenreResponse> genres,

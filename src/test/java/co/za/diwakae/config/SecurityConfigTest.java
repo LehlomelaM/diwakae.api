@@ -217,17 +217,41 @@ class SecurityConfigTest {
                 .andExpect(content().string(AnyPathProbeController.BODY));
     }
 
+    @Test
+    void getPublicVenue_isReachableWithoutToken() throws Exception {
+        probeMvc().perform(get("/api/venues/1"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(AnyPathProbeController.BODY));
+    }
+
+    @Test
+    void getPublicVenueEvents_isReachableWithoutToken() throws Exception {
+        probeMvc().perform(get("/api/venues/1/events"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(AnyPathProbeController.BODY));
+    }
+
     /**
-     * The venue surface diwakae-venue is about to add: profile read/update, image upload and image
-     * delete. Every one of them must be VENUE-only, so the whole surface is exercised rather than
-     * just {@code GET /api/venues/me}.
+     * {@code *} matches exactly one segment, so the public {@code GET /api/venues/*} rule must not
+     * reach the collection: the caller's own venue list stays VENUE-only.
+     */
+    @Test
+    void getVenueCollection_returns401WithoutToken() throws Exception {
+        probeMvc().perform(get("/api/venues"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    /**
+     * The venue surface that stays owner-only: create, the caller's own list, profile update, image
+     * upload and image delete. Every one of them must remain VENUE-only.
      */
     static Stream<Arguments> venueRequests() {
         return Stream.of(
-                arguments(HttpMethod.GET, "/api/venues/me"),
-                arguments(HttpMethod.PATCH, "/api/venues/me"),
-                arguments(HttpMethod.POST, "/api/venues/me/images"),
-                arguments(HttpMethod.DELETE, "/api/venues/me/images/3"));
+                arguments(HttpMethod.POST, "/api/venues"),
+                arguments(HttpMethod.GET, "/api/venues"),
+                arguments(HttpMethod.PATCH, "/api/venues/1"),
+                arguments(HttpMethod.POST, "/api/venues/1/images"),
+                arguments(HttpMethod.DELETE, "/api/venues/1/images/3"));
     }
 
     @ParameterizedTest(name = "{0} {1}")
@@ -349,7 +373,7 @@ class SecurityConfigTest {
 
     @Test
     void corsPreflight_allowsPatchFromAllowedOrigin() throws Exception {
-        mockMvc.perform(options("/api/venues/me")
+        mockMvc.perform(options("/api/venues/1")
                         .header("Origin", "http://localhost:5173")
                         .header("Access-Control-Request-Method", "PATCH")
                         .header("Access-Control-Request-Headers", "Authorization, Content-Type"))

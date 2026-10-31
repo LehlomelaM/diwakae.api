@@ -59,6 +59,11 @@ public class SecurityConfig {
                         // GET /api/events/* rule above or the image rules they follow.
                         .requestMatchers(HttpMethod.PATCH, "/api/events/*").hasRole("VENUE")
                         .requestMatchers(HttpMethod.DELETE, "/api/events/*").hasRole("VENUE")
+                        // Public venue pages: one venue, and that venue's event list. `*` matches
+                        // exactly one segment, so GET /api/venues (the caller's own list) and every
+                        // other method under /api/venues/** keep the VENUE rule below.
+                        .requestMatchers(HttpMethod.GET, "/api/venues/*/events").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/venues/*").permitAll()
                         // Every venue endpoint (profile, own-events list, image upload/delete) is
                         // VENUE-only. hasRole("VENUE") is correct here, not hasAuthority("VENUE"):
                         // JwtAuthenticationFilter grants the authority from Role.getAuthority(),

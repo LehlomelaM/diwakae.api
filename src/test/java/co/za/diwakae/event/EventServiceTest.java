@@ -61,9 +61,11 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -108,7 +110,8 @@ class EventServiceTest {
     private static final String VENUE_EMAIL = "venue@example.com";
     private static final String VENUE_NAME = "The Venue";
     private static final long VENUE_ID = 1L;
-    private static final long MISSING_VENUE_ID = 99L;
+    private static final long VENUE_PROFILE_ID = 500L;
+    private static final long OTHER_ACCOUNT_ID = 99L;
     private static final long EVENT_ID = 42L;
     private static final long CITY_ID = 7L;
 
@@ -118,6 +121,9 @@ class EventServiceTest {
                 eventRepository, eventImageRepository, userRepository, cityRepository, genreRepository,
                 cityService, genreService, imageProcessor, imageStorage, mediaUrlBuilder,
                 new NoOpTransactionManager(), Optional.of(venueSummaryProvider));
+
+        // Most tests exercise a caller that owns the venue page; denial tests override this.
+        lenient().when(venueSummaryProvider.isOwnedBy(anyLong(), anyLong())).thenReturn(true);
     }
 
     /** Runs TransactionTemplate callbacks immediately; commit/rollback are no-ops for unit tests. */
@@ -162,7 +168,7 @@ class EventServiceTest {
     private Event event() {
         return Event.builder()
                 .id(EVENT_ID)
-                .venue(venue())
+                .venueProfileId(VENUE_PROFILE_ID)
                 .city(city())
                 .title("Live Jazz Night")
                 .eventDate(OffsetDateTime.parse("2026-10-01T19:00:00+02:00"))
@@ -186,6 +192,8 @@ class EventServiceTest {
         given(userRepository.findById(VENUE_ID)).willReturn(Optional.of(venue()));
         given(cityRepository.findById(CITY_ID)).willReturn(Optional.of(city()));
         given(genreRepository.findAllById(List.of(1L))).willReturn(List.of(genre(1L, "Amapiano")));
+        given(venueSummaryProvider.summariesFor(Set.of(VENUE_PROFILE_ID)))
+                .willReturn(Map.of(VENUE_PROFILE_ID, new VenueSummary(VENUE_NAME, null)));
         given(eventRepository.save(any(Event.class))).willAnswer(invocation -> {
             Event event = invocation.getArgument(0);
             event.setId(EVENT_ID);
@@ -196,7 +204,7 @@ class EventServiceTest {
 
         EventResponse response = eventService.createEvent(
                 new EventRequest("Live Jazz Night", "An evening of live jazz.",
-                        requestedDate, CITY_ID, List.of(1L)),
+                        requestedDate, CITY_ID, VENUE_PROFILE_ID, List.of(1L)),
                 VENUE_ID);
 
         assertThat(response.id()).isEqualTo(EVENT_ID);
@@ -205,8 +213,7 @@ class EventServiceTest {
         assertThat(response.eventDate()).isEqualTo(requestedDate.withOffsetSameInstant(ZoneOffset.ofHours(2)));
         assertThat(response.cityId()).isEqualTo(CITY_ID);
         assertThat(response.cityName()).isEqualTo("Cape Town");
-        assertThat(response.venueId()).isEqualTo(VENUE_ID);
-        assertThat(response.venueEmail()).isEqualTo(VENUE_EMAIL);
+        assertThat(response.venueId()).isEqualTo(VENUE_PROFILE_ID);
         assertThat(response.venueName()).isEqualTo(VENUE_NAME);
         assertThat(response.venueImageUrl()).isNull();
         assertThat(response.genres()).extracting(EventGenreResponse::genreId).containsExactly(1L);
@@ -215,7 +222,34 @@ class EventServiceTest {
         ArgumentCaptor<Event> captor = ArgumentCaptor.forClass(Event.class);
         verify(eventRepository).save(captor.capture());
         assertThat(captor.getValue().getCity().getId()).isEqualTo(CITY_ID);
-        assertThat(captor.getValue().getVenue().getId()).isEqualTo(VENUE_ID);
+        assertThat(captor.getValue().getVenueProfileId()).isEqualTo(VENUE_PROFILE_ID);
+    }
+
+    @Test
+    void createEvent_throws404WhenTheCallerDoesNotOwnTheVenuePage() {
+        given(userRepository.findById(VENUE_ID)).willReturn(Optional.of(venue()));
+        given(venueSummaryProvider.isOwnedBy(VENUE_PROFILE_ID, VENUE_ID)).willReturn(false);
+
+        assertThatThrownBy(() -> eventService.createEvent(
+                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, VENUE_PROFILE_ID, List.of(1L)),
+                VENUE_ID))
+                .isInstanceOf(VenueNotOwnedException.class)
+                .hasMessage("Venue not found");
+
+        verify(cityRepository, never()).findById(any());
+        verify(eventRepository, never()).save(any(Event.class));
+    }
+
+    @Test
+    void createEvent_throws404WhenTheVenuePageIsMissing() {
+        given(userRepository.findById(VENUE_ID)).willReturn(Optional.of(venue()));
+
+        assertThatThrownBy(() -> eventService.createEvent(
+                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, null, List.of(1L)),
+                VENUE_ID))
+                .isInstanceOf(VenueNotOwnedException.class);
+
+        verify(eventRepository, never()).save(any(Event.class));
     }
 
     @Test
@@ -224,7 +258,7 @@ class EventServiceTest {
         given(cityRepository.findById(CITY_ID)).willReturn(Optional.of(city()));
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, null),
+                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, VENUE_PROFILE_ID, null),
                 VENUE_ID))
                 .isInstanceOf(InvalidEventException.class)
                 .hasMessageContaining("must have at least one genre");
@@ -238,7 +272,7 @@ class EventServiceTest {
         given(cityRepository.findById(CITY_ID)).willReturn(Optional.of(city()));
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, List.of()),
+                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, VENUE_PROFILE_ID, List.of()),
                 VENUE_ID))
                 .isInstanceOf(InvalidEventException.class)
                 .hasMessageContaining("must have at least one genre");
@@ -260,7 +294,7 @@ class EventServiceTest {
         });
 
         EventResponse response = eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, List.of(1L, 2L)),
+                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, VENUE_PROFILE_ID, List.of(1L, 2L)),
                 VENUE_ID);
 
         assertThat(response.genres()).extracting(EventGenreResponse::genreId).containsExactly(1L, 2L);
@@ -285,7 +319,7 @@ class EventServiceTest {
         given(cityRepository.findById(CITY_ID)).willReturn(Optional.of(city()));
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, List.of(1L, 1L)),
+                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, VENUE_PROFILE_ID, List.of(1L, 1L)),
                 VENUE_ID))
                 .isInstanceOf(InvalidEventException.class)
                 .hasMessageContaining("Duplicate genre ids");
@@ -300,7 +334,7 @@ class EventServiceTest {
         given(genreRepository.findAllById(List.of(1L, 99L))).willReturn(List.of(genre(1L, "Amapiano")));
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, List.of(1L, 99L)),
+                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, VENUE_PROFILE_ID, List.of(1L, 99L)),
                 VENUE_ID))
                 .isInstanceOf(InvalidEventException.class)
                 .hasMessageContaining("Unknown genre id: 99");
@@ -314,7 +348,7 @@ class EventServiceTest {
         given(cityRepository.findById(CITY_ID)).willReturn(Optional.of(city()));
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, List.of(1L, 2L, 3L, 4L)),
+                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, VENUE_PROFILE_ID, List.of(1L, 2L, 3L, 4L)),
                 VENUE_ID))
                 .isInstanceOf(InvalidEventException.class)
                 .hasMessageContaining("at most 3 genres");
@@ -324,10 +358,10 @@ class EventServiceTest {
 
     @Test
     void createEvent_throws401WhenAuthenticatedVenueNotFound() {
-        given(userRepository.findById(MISSING_VENUE_ID)).willReturn(Optional.empty());
+        given(userRepository.findById(OTHER_ACCOUNT_ID)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, null), MISSING_VENUE_ID))
+                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, VENUE_PROFILE_ID, null), OTHER_ACCOUNT_ID))
                 .isInstanceOf(VenueAccountMissingException.class);
 
         verify(cityRepository, never()).findById(any());
@@ -340,7 +374,7 @@ class EventServiceTest {
         given(cityRepository.findById(CITY_ID)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, null), VENUE_ID))
+                new EventRequest("Live Jazz Night", null, futureDate(), CITY_ID, VENUE_PROFILE_ID, null), VENUE_ID))
                 .isInstanceOf(InvalidEventException.class)
                 .hasMessageContaining("Unknown city id");
 
@@ -354,7 +388,7 @@ class EventServiceTest {
         OffsetDateTime pastDate = OffsetDateTime.now().minusDays(1);
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, pastDate, CITY_ID, List.of(1L)),
+                new EventRequest("Live Jazz Night", null, pastDate, CITY_ID, VENUE_PROFILE_ID, List.of(1L)),
                 VENUE_ID))
                 .isInstanceOf(InvalidEventException.class)
                 .hasMessageContaining("eventDate must be in the future");
@@ -371,7 +405,7 @@ class EventServiceTest {
         OffsetDateTime justPast = OffsetDateTime.now().minusNanos(1);
 
         assertThatThrownBy(() -> eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, justPast, CITY_ID, List.of(1L)),
+                new EventRequest("Live Jazz Night", null, justPast, CITY_ID, VENUE_PROFILE_ID, List.of(1L)),
                 VENUE_ID))
                 .isInstanceOf(InvalidEventException.class)
                 .hasMessageContaining("eventDate must be in the future");
@@ -395,7 +429,7 @@ class EventServiceTest {
         OffsetDateTime clientDate = OffsetDateTime.now(ZoneOffset.ofHours(-8)).plusMinutes(10);
 
         EventResponse response = eventService.createEvent(
-                new EventRequest("Live Jazz Night", null, clientDate, CITY_ID, List.of(1L)), VENUE_ID);
+                new EventRequest("Live Jazz Night", null, clientDate, CITY_ID, VENUE_PROFILE_ID, List.of(1L)), VENUE_ID);
 
         assertThat(response.eventDate()).isEqualTo(clientDate.withOffsetSameInstant(ZoneOffset.ofHours(2)));
         assertThat(response.eventDate().getOffset()).isEqualTo(ZoneOffset.ofHours(2));
@@ -412,6 +446,8 @@ class EventServiceTest {
     void getEvents_appliesSpecificationAndSortsByEventDateAscending() {
         Page<Event> page = new PageImpl<>(List.of(withGenre(event())), PageRequest.of(0, 10), 1);
         given(eventRepository.findAll(any(Specification.class), any(Pageable.class))).willReturn(page);
+        given(venueSummaryProvider.summariesFor(Set.of(VENUE_PROFILE_ID)))
+                .willReturn(Map.of(VENUE_PROFILE_ID, new VenueSummary(VENUE_NAME, null)));
 
         Page<EventResponse> response = eventService.getEvents(0, 10, EventFilter.empty());
 
@@ -421,7 +457,7 @@ class EventServiceTest {
         assertThat(mapped.title()).isEqualTo("Live Jazz Night");
         assertThat(mapped.cityId()).isEqualTo(CITY_ID);
         assertThat(mapped.cityName()).isEqualTo("Cape Town");
-        assertThat(mapped.venueEmail()).isEqualTo(VENUE_EMAIL);
+        assertThat(mapped.venueId()).isEqualTo(VENUE_PROFILE_ID);
         assertThat(mapped.venueName()).isEqualTo(VENUE_NAME);
 
         ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
@@ -508,22 +544,22 @@ class EventServiceTest {
         assertThat(image.variants().get(0).url()).isEqualTo("/media/events/42/key-480.jpg");
     }
 
-    // ----------------------------------------------------------- my events
+    // ------------------------------------------------------- venue page events
 
     @Test
-    void getEventsForVenue_mapsTheVenuePageSortedByEventDate() {
-        given(eventRepository.findByVenueId(any(Long.class), any(Pageable.class)))
+    void getEventsForVenueProfile_mapsTheVenuePageSortedByEventDate() {
+        given(eventRepository.findByVenueProfileId(any(Long.class), any(Pageable.class)))
                 .willReturn(new PageImpl<>(List.of(withGenre(event())), PageRequest.of(1, 5), 6));
 
-        Page<EventResponse> response = eventService.getEventsForVenue(VENUE_ID, 1, 5);
+        Page<EventResponse> response = eventService.getEventsForVenueProfile(VENUE_PROFILE_ID, 1, 5);
 
         assertThat(response.getTotalElements()).isEqualTo(6);
         assertThat(response.getContent()).hasSize(1);
         assertThat(response.getContent().get(0).id()).isEqualTo(EVENT_ID);
-        assertThat(response.getContent().get(0).venueId()).isEqualTo(VENUE_ID);
+        assertThat(response.getContent().get(0).venueId()).isEqualTo(VENUE_PROFILE_ID);
 
         ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
-        verify(eventRepository).findByVenueId(any(Long.class), pageableCaptor.capture());
+        verify(eventRepository).findByVenueProfileId(any(Long.class), pageableCaptor.capture());
         assertThat(pageableCaptor.getValue().getPageNumber()).isEqualTo(1);
         assertThat(pageableCaptor.getValue().getPageSize()).isEqualTo(5);
         assertThat(pageableCaptor.getValue().getSort().getOrderFor("eventDate").getDirection())
@@ -531,31 +567,32 @@ class EventServiceTest {
     }
 
     @Test
-    void getEventsForVenue_throws400WhenSizeIsOutOfRange() {
-        assertThatThrownBy(() -> eventService.getEventsForVenue(VENUE_ID, 0, 101))
+    void getEventsForVenueProfile_throws400WhenSizeIsOutOfRange() {
+        assertThatThrownBy(() -> eventService.getEventsForVenueProfile(VENUE_PROFILE_ID, 0, 101))
                 .isInstanceOf(InvalidPaginationException.class);
 
-        verify(eventRepository, never()).findByVenueId(any(Long.class), any(Pageable.class));
+        verify(eventRepository, never()).findByVenueProfileId(any(Long.class), any(Pageable.class));
     }
 
     // ------------------------------------------------------------- detail
 
     @Test
     void getEvent_returnsTheMappedEvent() {
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
 
         EventResponse response = eventService.getEvent(EVENT_ID);
 
         assertThat(response.id()).isEqualTo(EVENT_ID);
         assertThat(response.title()).isEqualTo("Live Jazz Night");
         assertThat(response.eventDate()).isEqualTo(OffsetDateTime.parse("2026-10-01T19:00:00+02:00"));
+        assertThat(response.venueId()).isEqualTo(VENUE_PROFILE_ID);
         assertThat(response.mainGenre()).isEqualTo(new EventGenreResponse(1L, "Amapiano", 1));
         assertThat(response.images()).isEmpty();
     }
 
     @Test
     void getEvent_throws404WhenTheEventDoesNotExist() {
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.empty());
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> eventService.getEvent(EVENT_ID))
                 .isInstanceOf(EventNotFoundException.class);
@@ -563,9 +600,10 @@ class EventServiceTest {
 
     @Test
     void getEvent_prefersTheVenueProfileNameAndImage() {
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
-        given(venueSummaryProvider.summariesFor(Set.of(VENUE_ID)))
-                .willReturn(Map.of(VENUE_ID, new VenueSummary("The Profile", "/media/venues/9/key-480.jpg")));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
+        given(venueSummaryProvider.summariesFor(Set.of(VENUE_PROFILE_ID)))
+                .willReturn(Map.of(VENUE_PROFILE_ID,
+                        new VenueSummary("The Profile", "/media/venues/9/key-480.jpg")));
 
         EventResponse response = eventService.getEvent(EVENT_ID);
 
@@ -574,16 +612,17 @@ class EventServiceTest {
     }
 
     @Test
-    void getEvent_fallsBackToTheAccountNameWhenNoProfileProviderIsRegistered() {
+    void getEvent_returnsNoVenueNameWhenNoProfileProviderIsRegistered() {
         eventService = new EventService(
                 eventRepository, eventImageRepository, userRepository, cityRepository, genreRepository,
                 cityService, genreService, imageProcessor, imageStorage, mediaUrlBuilder,
                 new NoOpTransactionManager(), Optional.empty());
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
 
         EventResponse response = eventService.getEvent(EVENT_ID);
 
-        assertThat(response.venueName()).isEqualTo(VENUE_NAME);
+        assertThat(response.venueId()).isEqualTo(VENUE_PROFILE_ID);
+        assertThat(response.venueName()).isNull();
         assertThat(response.venueImageUrl()).isNull();
     }
 
@@ -593,7 +632,7 @@ class EventServiceTest {
     void updateEvent_updatesOnlyTheProvidedFields() {
         Event event = withGenre(event());
         OffsetDateTime originalDate = event.getEventDate();
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(event));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(event));
 
         EventResponse response = eventService.updateEvent(
                 EVENT_ID, new EventPatchRequest("Renamed Night", null, null, null, null), VENUE_ID);
@@ -610,7 +649,7 @@ class EventServiceTest {
     @Test
     void updateEvent_normalizesTheNewDateToSast() {
         Event event = withGenre(event());
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(event));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(event));
 
         OffsetDateTime newDate = OffsetDateTime.now(ZoneOffset.UTC).plusDays(10);
 
@@ -624,7 +663,7 @@ class EventServiceTest {
     @Test
     void updateEvent_replacesTheGenresInRequestOrder() {
         Event event = withGenre(event());
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(event));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(event));
         given(genreRepository.findAllById(List.of(3L, 2L)))
                 .willReturn(List.of(genre(2L, "House"), genre(3L, "Kwaito")));
 
@@ -644,12 +683,13 @@ class EventServiceTest {
     }
 
     @Test
-    void updateEvent_throws404WhenAnotherVenueOwnsTheEvent() {
+    void updateEvent_throws404WhenAnotherAccountOwnsTheEvent() {
         Event event = withGenre(event());
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(event));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(event));
+        given(venueSummaryProvider.isOwnedBy(VENUE_PROFILE_ID, OTHER_ACCOUNT_ID)).willReturn(false);
 
         assertThatThrownBy(() -> eventService.updateEvent(
-                EVENT_ID, new EventPatchRequest("Hijacked", null, null, null, null), MISSING_VENUE_ID))
+                EVENT_ID, new EventPatchRequest("Hijacked", null, null, null, null), OTHER_ACCOUNT_ID))
                 .isInstanceOf(EventNotFoundException.class);
 
         assertThat(event.getTitle()).isEqualTo("Live Jazz Night");
@@ -657,7 +697,7 @@ class EventServiceTest {
 
     @Test
     void updateEvent_throws404WhenTheEventDoesNotExist() {
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.empty());
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> eventService.updateEvent(
                 EVENT_ID, new EventPatchRequest("Renamed", null, null, null, null), VENUE_ID))
@@ -666,7 +706,7 @@ class EventServiceTest {
 
     @Test
     void updateEvent_throws400ForABlankTitle() {
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
 
         assertThatThrownBy(() -> eventService.updateEvent(
                 EVENT_ID, new EventPatchRequest("   ", null, null, null, null), VENUE_ID))
@@ -676,7 +716,7 @@ class EventServiceTest {
 
     @Test
     void updateEvent_throws400ForAPastDate() {
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
 
         OffsetDateTime past = OffsetDateTime.now().minusDays(1);
 
@@ -688,7 +728,7 @@ class EventServiceTest {
 
     @Test
     void updateEvent_throws400ForAnUnknownCity() {
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
         given(cityRepository.findById(999L)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> eventService.updateEvent(
@@ -699,7 +739,7 @@ class EventServiceTest {
 
     @Test
     void updateEvent_throws400ForAnEmptyGenreList() {
-        given(eventRepository.findWithVenueAndCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(withGenre(event())));
 
         assertThatThrownBy(() -> eventService.updateEvent(
                 EVENT_ID, new EventPatchRequest(null, null, null, null, List.of()), VENUE_ID))
@@ -739,11 +779,12 @@ class EventServiceTest {
     }
 
     @Test
-    void deleteEvent_throws404WhenAnotherVenueOwnsTheEvent() {
+    void deleteEvent_throws404WhenAnotherAccountOwnsTheEvent() {
         Event event = withGenre(event());
         given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+        given(venueSummaryProvider.isOwnedBy(VENUE_PROFILE_ID, OTHER_ACCOUNT_ID)).willReturn(false);
 
-        assertThatThrownBy(() -> eventService.deleteEvent(EVENT_ID, MISSING_VENUE_ID))
+        assertThatThrownBy(() -> eventService.deleteEvent(EVENT_ID, OTHER_ACCOUNT_ID))
                 .isInstanceOf(EventNotFoundException.class);
 
         verify(eventRepository, never()).delete(any(Event.class));
@@ -814,7 +855,7 @@ class EventServiceTest {
     void addImage_storesVariantsPersistsFirstFreePositionAndMapsResponse() {
         Event event = Event.builder()
                 .id(EVENT_ID)
-                .venue(venue())
+                .venueProfileId(VENUE_PROFILE_ID)
                 .city(city())
                 .title("Live Jazz Night")
                 .eventDate(futureDate())
@@ -868,11 +909,12 @@ class EventServiceTest {
     }
 
     @Test
-    void addImage_throws403WhenVenueDoesNotOwnTheEvent() {
-        Event event = Event.builder().id(EVENT_ID).venue(venue()).city(city()).build();
+    void addImage_throws403WhenTheAccountDoesNotOwnTheEvent() {
+        Event event = Event.builder().id(EVENT_ID).venueProfileId(VENUE_PROFILE_ID).city(city()).build();
         given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+        given(venueSummaryProvider.isOwnedBy(VENUE_PROFILE_ID, OTHER_ACCOUNT_ID)).willReturn(false);
 
-        assertThatThrownBy(() -> eventService.addImage(EVENT_ID, null, MISSING_VENUE_ID))
+        assertThatThrownBy(() -> eventService.addImage(EVENT_ID, null, OTHER_ACCOUNT_ID))
                 .isInstanceOf(EventForbiddenException.class);
 
         verify(imageProcessor, never()).process(any());
@@ -880,7 +922,7 @@ class EventServiceTest {
 
     @Test
     void addImage_throws400WhenEventAlreadyHasThreeImages() {
-        Event event = Event.builder().id(EVENT_ID).venue(venue()).city(city()).build();
+        Event event = Event.builder().id(EVENT_ID).venueProfileId(VENUE_PROFILE_ID).city(city()).build();
         for (short position = 1; position <= 3; position++) {
             event.getImages().add(EventImage.builder()
                     .id((long) position)
@@ -904,7 +946,7 @@ class EventServiceTest {
 
     @Test
     void addImage_deletesWrittenFilesWhenPersistenceFails() {
-        Event event = Event.builder().id(EVENT_ID).venue(venue()).city(city()).build();
+        Event event = Event.builder().id(EVENT_ID).venueProfileId(VENUE_PROFILE_ID).city(city()).build();
         given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
         given(eventRepository.findWithImagesByIdForUpdate(EVENT_ID)).willReturn(Optional.of(event));
 
@@ -927,7 +969,7 @@ class EventServiceTest {
 
     @Test
     void addImage_deletesWrittenFilesWhenTheLockedRecheckFindsNoFreeSlot() {
-        Event event = Event.builder().id(EVENT_ID).venue(venue()).city(city()).build();
+        Event event = Event.builder().id(EVENT_ID).venueProfileId(VENUE_PROFILE_ID).city(city()).build();
         given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
 
         MultipartFile file = new MockMultipartFile(
@@ -939,7 +981,7 @@ class EventServiceTest {
                 .willReturn("events/42/new");
 
         // Another upload filled all three positions while phase 2 was running.
-        Event lockedEvent = Event.builder().id(EVENT_ID).venue(venue()).city(city()).build();
+        Event lockedEvent = Event.builder().id(EVENT_ID).venueProfileId(VENUE_PROFILE_ID).city(city()).build();
         for (short position = 1; position <= 3; position++) {
             lockedEvent.getImages().add(EventImage.builder()
                     .id((long) position)
@@ -962,7 +1004,7 @@ class EventServiceTest {
 
     @Test
     void deleteImage_removesTheRowAndAllVariantFiles() {
-        Event event = Event.builder().id(EVENT_ID).venue(venue()).city(city()).build();
+        Event event = Event.builder().id(EVENT_ID).venueProfileId(VENUE_PROFILE_ID).city(city()).build();
         EventImage image = image(event, 8L, "events/42/key");
         event.getImages().add(image);
         given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
@@ -978,7 +1020,7 @@ class EventServiceTest {
 
     @Test
     void deleteImage_doesNotDeleteFilesWhenTheDatabaseDeleteFails() {
-        Event event = Event.builder().id(EVENT_ID).venue(venue()).city(city()).build();
+        Event event = Event.builder().id(EVENT_ID).venueProfileId(VENUE_PROFILE_ID).city(city()).build();
         EventImage image = image(event, 8L, "events/42/key");
         event.getImages().add(image);
         given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
@@ -993,7 +1035,7 @@ class EventServiceTest {
 
     @Test
     void deleteImage_doesNotFailTheRequestWhenFileDeletionFails() {
-        Event event = Event.builder().id(EVENT_ID).venue(venue()).city(city()).build();
+        Event event = Event.builder().id(EVENT_ID).venueProfileId(VENUE_PROFILE_ID).city(city()).build();
         EventImage image = image(event, 8L, "events/42/key");
         event.getImages().add(image);
         given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
@@ -1009,7 +1051,7 @@ class EventServiceTest {
 
     @Test
     void deleteImage_throws404WhenImageDoesNotBelongToTheEvent() {
-        Event event = Event.builder().id(EVENT_ID).venue(venue()).city(city()).build();
+        Event event = Event.builder().id(EVENT_ID).venueProfileId(VENUE_PROFILE_ID).city(city()).build();
         given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
 
         assertThatThrownBy(() -> eventService.deleteImage(EVENT_ID, 8L, VENUE_ID))

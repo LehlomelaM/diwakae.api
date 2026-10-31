@@ -56,7 +56,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -71,15 +71,14 @@ class VenueControllerIntegrationTest {
             fieldWithPath("message").description("Human-readable detail; validation errors join each field as `field: message`")
     };
 
-    /** The image fields are optional so the same descriptor works for a profile with no images yet. */
     private static final FieldDescriptor[] VENUE_PROFILE_RESPONSE = new FieldDescriptor[] {
-            fieldWithPath("id").description("Auto-increment venue-profile identifier"),
+            fieldWithPath("id").description("Auto-increment venue-page identifier"),
             fieldWithPath("venueName").description("Public venue name"),
             fieldWithPath("contactPerson").description("Contact person for the venue"),
-            fieldWithPath("phone").description("Contact phone number; empty when the profile was backfilled"),
-            fieldWithPath("streetAddress").description("Street address; empty when the profile was backfilled"),
-            fieldWithPath("suburb").description("Suburb; empty when the profile was backfilled"),
-            fieldWithPath("postalCode").description("Postal code; empty when the profile was backfilled"),
+            fieldWithPath("phone").description("Contact phone number; empty when the venue omitted it"),
+            fieldWithPath("streetAddress").description("Street address; empty when the venue omitted it"),
+            fieldWithPath("suburb").description("Suburb; empty when the venue omitted it"),
+            fieldWithPath("postalCode").description("Postal code; empty when the venue omitted it"),
             fieldWithPath("venueType").description("Venue type: a `VenueType` value such as `LIVE_MUSIC_VENUE` or `OTHER`"),
             fieldWithPath("description").description("Free-text venue description").optional().type(JsonFieldType.STRING),
             fieldWithPath("images").description("Venue images ordered by position; empty when none"),
@@ -94,7 +93,6 @@ class VenueControllerIntegrationTest {
             fieldWithPath("images[].variants[].height").description("Actual variant height").optional().type(JsonFieldType.NUMBER)
     };
 
-    /** Every field is optional because this is a partial update: an absent field is left unchanged. */
     private static final FieldDescriptor[] VENUE_PROFILE_REQUEST = new FieldDescriptor[] {
             fieldWithPath("venueName").description("Venue name, at most 255 characters; must not be blank when present").optional().type(JsonFieldType.STRING),
             fieldWithPath("contactPerson").description("Contact person, at most 255 characters").optional().type(JsonFieldType.STRING),
@@ -103,6 +101,17 @@ class VenueControllerIntegrationTest {
             fieldWithPath("suburb").description("Suburb, at most 255 characters").optional().type(JsonFieldType.STRING),
             fieldWithPath("postalCode").description("Postal code, at most 16 characters").optional().type(JsonFieldType.STRING),
             fieldWithPath("venueType").description("Venue type; a `VenueType` value such as `LIVE_MUSIC_VENUE` or `OTHER`").optional().type(JsonFieldType.STRING),
+            fieldWithPath("description").description("Free-text venue description").optional().type(JsonFieldType.STRING)
+    };
+
+    private static final FieldDescriptor[] VENUE_CREATE_REQUEST = new FieldDescriptor[] {
+            fieldWithPath("venueName").description("Public venue name, at most 255 characters and not blank; required"),
+            fieldWithPath("contactPerson").description("Contact person, at most 255 characters").optional().type(JsonFieldType.STRING),
+            fieldWithPath("phone").description("Contact phone number, at most 64 characters").optional().type(JsonFieldType.STRING),
+            fieldWithPath("streetAddress").description("Street address, at most 255 characters").optional().type(JsonFieldType.STRING),
+            fieldWithPath("suburb").description("Suburb, at most 255 characters").optional().type(JsonFieldType.STRING),
+            fieldWithPath("postalCode").description("Postal code, at most 16 characters").optional().type(JsonFieldType.STRING),
+            fieldWithPath("venueType").description("Venue type; defaults to `OTHER` when omitted").optional().type(JsonFieldType.STRING),
             fieldWithPath("description").description("Free-text venue description").optional().type(JsonFieldType.STRING)
     };
 
@@ -187,11 +196,11 @@ class VenueControllerIntegrationTest {
         return "Bearer " + jwtService.generateToken(user);
     }
 
-    private VenueProfile profile(User owner) {
+    private VenueProfile profile(User owner, String name) {
         Instant now = Instant.now();
         return venueProfileRepository.save(new VenueProfile(
                 owner.getId(),
-                "The Venue",
+                name,
                 "Nomsa",
                 "0115550100",
                 "1 Main Road",
@@ -203,20 +212,8 @@ class VenueControllerIntegrationTest {
                 now));
     }
 
-    private VenueProfile backfilledProfile(User owner) {
-        Instant now = Instant.now();
-        return venueProfileRepository.save(new VenueProfile(
-                owner.getId(),
-                "Backfilled Venue",
-                "Backfilled Venue",
-                "",
-                "",
-                "",
-                "",
-                VenueType.OTHER,
-                null,
-                now,
-                now));
+    private VenueProfile profile(User owner) {
+        return profile(owner, "The Venue");
     }
 
     private static void clearMediaRoot() {
@@ -265,82 +262,175 @@ class VenueControllerIntegrationTest {
         return new MockMultipartFile("file", "upload.bin", MediaType.IMAGE_JPEG_VALUE, bytes);
     }
 
-    // ------------------------------------------------------------- profile read
+    // ------------------------------------------------------------- create
 
     @Test
-    void getProfile_returnsTheAuthenticatedVenuesProfile() throws Exception {
-        User venue = venueUser();
-        profile(venue);
-
-        mockMvc.perform(get("/api/venues/me")
-                        .header(HttpHeaders.AUTHORIZATION, token(venue)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.venueName").value("The Venue"))
-                .andExpect(jsonPath("$.contactPerson").value("Nomsa"))
-                .andExpect(jsonPath("$.phone").value("0115550100"))
-                .andExpect(jsonPath("$.streetAddress").value("1 Main Road"))
-                .andExpect(jsonPath("$.suburb").value("Braamfontein"))
-                .andExpect(jsonPath("$.postalCode").value("2001"))
-                .andExpect(jsonPath("$.venueType").value("LIVE_MUSIC_VENUE"))
-                .andExpect(jsonPath("$.description").value("Live music on weekends."))
-                .andExpect(jsonPath("$.images").isEmpty())
-                .andExpect(jsonPath("$.userId").doesNotExist())
-                .andExpect(jsonPath("$.email").doesNotExist())
-                .andDo(document("venue-profile-get",
-                        responseFields(VENUE_PROFILE_RESPONSE)));
-    }
-
-    @Test
-    void getProfile_returns404WhenTheAccountHasNoProfile() throws Exception {
+    void createVenue_returns201WithTheNewProfileAndSafeDefaults() throws Exception {
         User venue = venueUser();
 
-        mockMvc.perform(get("/api/venues/me")
-                        .header(HttpHeaders.AUTHORIZATION, token(venue)))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.message").value("Venue profile not found"))
-                .andDo(document("venue-profile-not-found",
-                        responseFields(ERROR_RESPONSE)));
-    }
-
-    @Test
-    void getProfile_returns401WithoutAToken() throws Exception {
-        mockMvc.perform(get("/api/venues/me"))
-                .andExpect(status().isUnauthorized());
-    }
-
-    @Test
-    void getProfile_returns403ForANonVenueAccount() throws Exception {
-        User user = nonVenueUser();
-
-        mockMvc.perform(get("/api/venues/me")
-                        .header(HttpHeaders.AUTHORIZATION, token(user)))
-                .andExpect(status().isForbidden());
-    }
-
-    @Test
-    void getProfile_readsABackfilledProfileWithEmptyStringsAndOtherType() throws Exception {
-        User venue = venueUser();
-        backfilledProfile(venue);
-
-        mockMvc.perform(get("/api/venues/me")
-                        .header(HttpHeaders.AUTHORIZATION, token(venue)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.venueName").value("Backfilled Venue"))
+        mockMvc.perform(post("/api/venues")
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"venueName\":\"New Venue\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").isNumber())
+                .andExpect(jsonPath("$.venueName").value("New Venue"))
+                .andExpect(jsonPath("$.contactPerson").value("New Venue"))
                 .andExpect(jsonPath("$.phone").value(""))
                 .andExpect(jsonPath("$.streetAddress").value(""))
                 .andExpect(jsonPath("$.suburb").value(""))
                 .andExpect(jsonPath("$.postalCode").value(""))
-                .andExpect(jsonPath("$.venueType").value("OTHER"));
+                .andExpect(jsonPath("$.venueType").value("OTHER"))
+                .andExpect(jsonPath("$.images").isEmpty())
+                .andExpect(jsonPath("$.userId").doesNotExist())
+                .andExpect(jsonPath("$.email").doesNotExist())
+                .andDo(document("venue-create",
+                        requestFields(VENUE_CREATE_REQUEST),
+                        responseFields(VENUE_PROFILE_RESPONSE)));
     }
 
-    // ----------------------------------------------------------- profile update
+    @Test
+    void createVenue_createsSeveralVenuesForOneAccount() throws Exception {
+        User venue = venueUser();
+
+        mockMvc.perform(post("/api/venues")
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"venueName\":\"First Venue\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/venues")
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"venueName\":\"Second Venue\"}"))
+                .andExpect(status().isCreated());
+
+        assertThat(venueProfileRepository.findByUserIdOrderByIdAsc(venue.getId()))
+                .extracting(VenueProfile::getVenueName)
+                .containsExactly("First Venue", "Second Venue");
+    }
 
     @Test
-    void patchProfile_updatesOnlyTheProvidedFields() throws Exception {
+    void createVenue_requiresAVenueName() throws Exception {
         User venue = venueUser();
-        profile(venue);
 
-        mockMvc.perform(patch("/api/venues/me")
+        mockMvc.perform(post("/api/venues")
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("venueName")));
+    }
+
+    @Test
+    void createVenue_returns401WithoutAToken() throws Exception {
+        mockMvc.perform(post("/api/venues")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"venueName\":\"No Token\"}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void createVenue_returns403ForANonVenueAccount() throws Exception {
+        User user = nonVenueUser();
+
+        mockMvc.perform(post("/api/venues")
+                        .header(HttpHeaders.AUTHORIZATION, token(user))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"venueName\":\"Not Allowed\"}"))
+                .andExpect(status().isForbidden());
+    }
+
+    // --------------------------------------------------------------- list
+
+    @Test
+    void listVenues_returnsOnlyTheCallersOwnVenues() throws Exception {
+        User owner = venueUser();
+        profile(owner, "Owner First");
+        profile(owner, "Owner Second");
+        profile(venueUser(), "Someone Else");
+
+        mockMvc.perform(get("/api/venues")
+                        .header(HttpHeaders.AUTHORIZATION, token(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].venueName").value("Owner First"))
+                .andExpect(jsonPath("$[1].venueName").value("Owner Second"))
+                .andDo(document("venue-list"));
+    }
+
+    @Test
+    void listVenues_returns401WithoutAToken() throws Exception {
+        mockMvc.perform(get("/api/venues"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void listVenues_returns403ForANonVenueAccount() throws Exception {
+        User user = nonVenueUser();
+
+        mockMvc.perform(get("/api/venues")
+                        .header(HttpHeaders.AUTHORIZATION, token(user)))
+                .andExpect(status().isForbidden());
+    }
+
+    // -------------------------------------------------------------- public
+
+    @Test
+    void getPublicVenue_returnsThePageWithoutAuthentication() throws Exception {
+        User owner = venueUser();
+        VenueProfile profile = profile(owner, "Public Venue");
+
+        mockMvc.perform(get("/api/venues/{venueId}", profile.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(profile.getId()))
+                .andExpect(jsonPath("$.venueName").value("Public Venue"))
+                .andExpect(jsonPath("$.images").isEmpty())
+                .andExpect(jsonPath("$.userId").doesNotExist())
+                .andExpect(jsonPath("$.email").doesNotExist())
+                .andDo(document("venue-public-get",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page to read")),
+                        responseFields(VENUE_PROFILE_RESPONSE)));
+    }
+
+    @Test
+    void getPublicVenue_returns404ForAnUnknownId() throws Exception {
+        User owner = venueUser();
+
+        mockMvc.perform(get("/api/venues/{venueId}", 999999L)
+                        .header(HttpHeaders.AUTHORIZATION, token(owner)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.message").value("Venue profile not found"));
+    }
+
+    @Test
+    void getPublicVenue_includesImagesOrderedByPosition() throws Exception {
+        User owner = venueUser();
+        VenueProfile profile = profile(owner);
+        Instant now = Instant.now();
+        venueImageRepository.save(VenueImage.create(
+                profile, "venues/" + profile.getId() + "/" + UUID.randomUUID(), (short) 1,
+                1000, 500, now));
+        venueImageRepository.save(VenueImage.create(
+                profile, "venues/" + profile.getId() + "/" + UUID.randomUUID(), (short) 2,
+                800, 400, now));
+
+        mockMvc.perform(get("/api/venues/{venueId}", profile.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.images.length()").value(2))
+                .andExpect(jsonPath("$.images[0].position").value(1))
+                .andExpect(jsonPath("$.images[1].position").value(2));
+    }
+
+    // ------------------------------------------------------------- update
+
+    @Test
+    void patchVenue_updatesOnlyTheProvidedFields() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+
+        mockMvc.perform(patch("/api/venues/{venueId}", profile.getId())
                         .header(HttpHeaders.AUTHORIZATION, token(venue))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"venueName\":\"Renamed Venue\",\"phone\":\"0215550199\"}"))
@@ -351,37 +441,38 @@ class VenueControllerIntegrationTest {
                 .andExpect(jsonPath("$.streetAddress").value("1 Main Road"))
                 .andExpect(jsonPath("$.venueType").value("LIVE_MUSIC_VENUE"))
                 .andDo(document("venue-profile-patch",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page to update")),
                         requestFields(VENUE_PROFILE_REQUEST),
                         responseFields(VENUE_PROFILE_RESPONSE)));
     }
 
     @Test
-    void patchProfile_ignoresANonOwnerIdInTheBody() throws Exception {
+    void patchVenue_ignoresANonOwnerIdInTheBody() throws Exception {
         User venue = venueUser();
         VenueProfile profile = profile(venue);
         User other = venueUser();
 
-        mockMvc.perform(patch("/api/venues/me")
+        mockMvc.perform(patch("/api/venues/{venueId}", profile.getId())
                         .header(HttpHeaders.AUTHORIZATION, token(venue))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"venueName\":\"Still Mine\",\"userId\":" + other.getId() + "}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value(profile.getId().intValue()))
+                .andExpect(jsonPath("$.id").value(profile.getId()))
                 .andExpect(jsonPath("$.venueName").value("Still Mine"));
 
-        assertThat(venueProfileRepository.findByUserId(venue.getId()))
-                .isPresent()
+        assertThat(venueProfileRepository.findById(profile.getId()))
                 .get()
                 .extracting(VenueProfile::getUserId)
                 .isEqualTo(venue.getId());
     }
 
     @Test
-    void patchProfile_acceptsVenueTypeOther() throws Exception {
+    void patchVenue_acceptsVenueTypeOther() throws Exception {
         User venue = venueUser();
-        profile(venue);
+        VenueProfile profile = profile(venue);
 
-        mockMvc.perform(patch("/api/venues/me")
+        mockMvc.perform(patch("/api/venues/{venueId}", profile.getId())
                         .header(HttpHeaders.AUTHORIZATION, token(venue))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"venueType\":\"OTHER\"}"))
@@ -390,11 +481,11 @@ class VenueControllerIntegrationTest {
     }
 
     @Test
-    void patchProfile_rejectsTheRemovedConferenceCentreType() throws Exception {
+    void patchVenue_rejectsTheRemovedConferenceCentreType() throws Exception {
         User venue = venueUser();
-        profile(venue);
+        VenueProfile profile = profile(venue);
 
-        mockMvc.perform(patch("/api/venues/me")
+        mockMvc.perform(patch("/api/venues/{venueId}", profile.getId())
                         .header(HttpHeaders.AUTHORIZATION, token(venue))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"venueType\":\"CONFERENCE_CENTRE\"}"))
@@ -402,27 +493,11 @@ class VenueControllerIntegrationTest {
     }
 
     @Test
-    void patchProfile_updatesABackfilledEmptyStringProfile() throws Exception {
+    void patchVenue_rejectsABlankRequiredField() throws Exception {
         User venue = venueUser();
-        backfilledProfile(venue);
+        VenueProfile profile = profile(venue);
 
-        mockMvc.perform(patch("/api/venues/me")
-                        .header(HttpHeaders.AUTHORIZATION, token(venue))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"phone\":\"0215550100\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.venueName").value("Backfilled Venue"))
-                .andExpect(jsonPath("$.phone").value("0215550100"))
-                .andExpect(jsonPath("$.streetAddress").value(""))
-                .andExpect(jsonPath("$.venueType").value("OTHER"));
-    }
-
-    @Test
-    void patchProfile_rejectsABlankRequiredField() throws Exception {
-        User venue = venueUser();
-        profile(venue);
-
-        mockMvc.perform(patch("/api/venues/me")
+        mockMvc.perform(patch("/api/venues/{venueId}", profile.getId())
                         .header(HttpHeaders.AUTHORIZATION, token(venue))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"venueName\":\"   \"}"))
@@ -431,11 +506,11 @@ class VenueControllerIntegrationTest {
     }
 
     @Test
-    void patchProfile_rejectsAFieldLongerThanItsColumn() throws Exception {
+    void patchVenue_rejectsAFieldLongerThanItsColumn() throws Exception {
         User venue = venueUser();
-        profile(venue);
+        VenueProfile profile = profile(venue);
 
-        mockMvc.perform(patch("/api/venues/me")
+        mockMvc.perform(patch("/api/venues/{venueId}", profile.getId())
                         .header(HttpHeaders.AUTHORIZATION, token(venue))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"venueName\":\"" + "x".repeat(256) + "\"}"))
@@ -444,39 +519,45 @@ class VenueControllerIntegrationTest {
     }
 
     @Test
-    void patchProfile_rejectsAnUnknownVenueType() throws Exception {
-        User venue = venueUser();
-        profile(venue);
+    void patchVenue_returns404ForAnotherAccountsVenue() throws Exception {
+        User owner = venueUser();
+        VenueProfile profile = profile(owner, "Owner Venue");
+        User other = venueUser();
 
-        mockMvc.perform(patch("/api/venues/me")
-                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+        mockMvc.perform(patch("/api/venues/{venueId}", profile.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(other))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"venueType\":\"NOT_A_TYPE\"}"))
-                .andExpect(status().isBadRequest());
+                        .content("{\"venueName\":\"Hijacked\"}"))
+                .andExpect(status().isNotFound());
+
+        assertThat(venueProfileRepository.findById(profile.getId()))
+                .get()
+                .extracting(VenueProfile::getVenueName)
+                .isEqualTo("Owner Venue");
     }
 
     @Test
-    void patchProfile_returns404WhenTheAccountHasNoProfile() throws Exception {
+    void patchVenue_returns404ForAnUnknownVenue() throws Exception {
         User venue = venueUser();
 
-        mockMvc.perform(patch("/api/venues/me")
+        mockMvc.perform(patch("/api/venues/{venueId}", 999999L)
                         .header(HttpHeaders.AUTHORIZATION, token(venue))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"venueName\":\"No Profile\"}"))
+                        .content("{\"venueName\":\"Missing\"}"))
                 .andExpect(status().isNotFound());
     }
 
     // ------------------------------------------------------------- images
 
     @Test
-    void uploadImage_storesJpegVariantsUnderTheVenuePrefix() throws Exception {
+    void uploadImage_returns201AndStoresJpegVariantsUnderTheVenuePrefix() throws Exception {
         User venue = venueUser();
         VenueProfile profile = profile(venue);
 
-        mockMvc.perform(multipart("/api/venues/me/images")
+        mockMvc.perform(multipart("/api/venues/{venueId}/images", profile.getId())
                         .file(imagePart(jpegImage(2000, 1000)))
                         .header(HttpHeaders.AUTHORIZATION, token(venue)))
-                .andExpect(status().isOk())
+                .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.position").value(1))
                 .andExpect(jsonPath("$.width").value(2000))
                 .andExpect(jsonPath("$.height").value(1000))
@@ -487,6 +568,8 @@ class VenueControllerIntegrationTest {
                         .value(org.hamcrest.Matchers.matchesPattern(
                                 "/media/venues/" + profile.getId() + "/[0-9a-f-]{36}-480\\.jpg")))
                 .andDo(document("venue-image-upload",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page that owns the image")),
                         requestParts(partWithName("file").description("JPEG or PNG image, at most 10MB and 40 megapixels")),
                         responseFields(VENUE_IMAGE_RESPONSE)));
 
@@ -503,18 +586,18 @@ class VenueControllerIntegrationTest {
     @Test
     void uploadImage_rejectsAFourthImageWith409AndKeepsThreeRows() throws Exception {
         User venue = venueUser();
-        profile(venue);
+        VenueProfile profile = profile(venue);
         byte[] jpeg = jpegImage(600, 400);
 
         for (int i = 0; i < 3; i++) {
-            mockMvc.perform(multipart("/api/venues/me/images")
+            mockMvc.perform(multipart("/api/venues/{venueId}/images", profile.getId())
                             .file(imagePart(jpeg))
                             .header(HttpHeaders.AUTHORIZATION, token(venue)))
-                    .andExpect(status().isOk());
+                    .andExpect(status().isCreated());
         }
         long filesBeforeFourth = storedVariantCount();
 
-        mockMvc.perform(multipart("/api/venues/me/images")
+        mockMvc.perform(multipart("/api/venues/{venueId}/images", profile.getId())
                         .file(imagePart(jpeg))
                         .header(HttpHeaders.AUTHORIZATION, token(venue)))
                 .andExpect(status().isConflict())
@@ -527,10 +610,45 @@ class VenueControllerIntegrationTest {
     }
 
     @Test
-    void uploadImage_returns404WhenTheAccountHasNoProfile() throws Exception {
+    void uploadImage_threeOnOneVenueDoNotBlockAnotherVenueOfTheSameAccount() throws Exception {
+        User venue = venueUser();
+        VenueProfile first = profile(venue, "First Venue");
+        VenueProfile second = profile(venue, "Second Venue");
+        byte[] jpeg = jpegImage(600, 400);
+
+        for (int i = 0; i < 3; i++) {
+            mockMvc.perform(multipart("/api/venues/{venueId}/images", first.getId())
+                            .file(imagePart(jpeg))
+                            .header(HttpHeaders.AUTHORIZATION, token(venue)))
+                    .andExpect(status().isCreated());
+        }
+
+        mockMvc.perform(multipart("/api/venues/{venueId}/images", second.getId())
+                        .file(imagePart(jpeg))
+                        .header(HttpHeaders.AUTHORIZATION, token(venue)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.position").value(1));
+    }
+
+    @Test
+    void uploadImage_returns404ForAnotherAccountsVenue() throws Exception {
+        User owner = venueUser();
+        VenueProfile profile = profile(owner);
+        User other = venueUser();
+
+        mockMvc.perform(multipart("/api/venues/{venueId}/images", profile.getId())
+                        .file(imagePart(jpegImage(600, 400)))
+                        .header(HttpHeaders.AUTHORIZATION, token(other)))
+                .andExpect(status().isNotFound());
+
+        assertThat(venueImageRepository.count()).isZero();
+    }
+
+    @Test
+    void uploadImage_returns404ForAnUnknownVenue() throws Exception {
         User venue = venueUser();
 
-        mockMvc.perform(multipart("/api/venues/me/images")
+        mockMvc.perform(multipart("/api/venues/{venueId}/images", 999999L)
                         .file(imagePart(jpegImage(600, 400)))
                         .header(HttpHeaders.AUTHORIZATION, token(venue)))
                 .andExpect(status().isNotFound());
@@ -541,43 +659,45 @@ class VenueControllerIntegrationTest {
     @Test
     void deleteImage_removesTheRowAndEveryVariantFile() throws Exception {
         User venue = venueUser();
-        profile(venue);
+        VenueProfile profile = profile(venue);
 
-        mockMvc.perform(multipart("/api/venues/me/images")
+        mockMvc.perform(multipart("/api/venues/{venueId}/images", profile.getId())
                         .file(imagePart(jpegImage(1000, 500)))
                         .header(HttpHeaders.AUTHORIZATION, token(venue)))
-                .andExpect(status().isOk());
+                .andExpect(status().isCreated());
         VenueImage image = venueImageRepository.findAll().getFirst();
         List<Path> files = List.of(
                 MEDIA_ROOT.resolve(image.getObjectKey() + "-480.jpg"),
                 MEDIA_ROOT.resolve(image.getObjectKey() + "-960.jpg"));
         assertThat(files).allMatch(Files::exists);
 
-        mockMvc.perform(delete("/api/venues/me/images/{imageId}", image.getId())
+        mockMvc.perform(delete("/api/venues/{venueId}/images/{imageId}", profile.getId(), image.getId())
                         .header(HttpHeaders.AUTHORIZATION, token(venue)))
                 .andExpect(status().isNoContent())
                 .andDo(document("venue-image-delete",
-                        pathParameters(parameterWithName("imageId")
-                                .description("Identifier of the venue image to delete"))));
+                        pathParameters(
+                                parameterWithName("venueId")
+                                        .description("Identifier of the venue page that owns the image"),
+                                parameterWithName("imageId")
+                                        .description("Identifier of the venue image to delete"))));
 
         assertThat(venueImageRepository.count()).isZero();
         assertThat(files).noneMatch(Files::exists);
     }
 
     @Test
-    void deleteImage_returns404ForAnotherVenuesImageAndLeavesItUntouched() throws Exception {
+    void deleteImage_returns404ForAnotherAccountsVenueAndLeavesItUntouched() throws Exception {
         User owner = venueUser();
-        profile(owner);
-        mockMvc.perform(multipart("/api/venues/me/images")
+        VenueProfile profile = profile(owner);
+        mockMvc.perform(multipart("/api/venues/{venueId}/images", profile.getId())
                         .file(imagePart(jpegImage(1000, 500)))
                         .header(HttpHeaders.AUTHORIZATION, token(owner)))
-                .andExpect(status().isOk());
+                .andExpect(status().isCreated());
         VenueImage image = venueImageRepository.findAll().getFirst();
 
         User other = venueUser();
-        profile(other);
 
-        mockMvc.perform(delete("/api/venues/me/images/{imageId}", image.getId())
+        mockMvc.perform(delete("/api/venues/{venueId}/images/{imageId}", profile.getId(), image.getId())
                         .header(HttpHeaders.AUTHORIZATION, token(other)))
                 .andExpect(status().isNotFound());
 
@@ -586,48 +706,51 @@ class VenueControllerIntegrationTest {
     }
 
     @Test
+    void deleteImage_returns404ForAnImageOnAnotherVenueOfTheSameAccount() throws Exception {
+        User venue = venueUser();
+        VenueProfile first = profile(venue, "First Venue");
+        VenueProfile second = profile(venue, "Second Venue");
+        mockMvc.perform(multipart("/api/venues/{venueId}/images", first.getId())
+                        .file(imagePart(jpegImage(1000, 500)))
+                        .header(HttpHeaders.AUTHORIZATION, token(venue)))
+                .andExpect(status().isCreated());
+        VenueImage image = venueImageRepository.findAll().getFirst();
+
+        mockMvc.perform(delete("/api/venues/{venueId}/images/{imageId}", second.getId(), image.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(venue)))
+                .andExpect(status().isNotFound());
+
+        assertThat(venueImageRepository.count()).isEqualTo(1);
+    }
+
+    @Test
     void deleteImage_returns404ForAnUnknownImage() throws Exception {
         User venue = venueUser();
-        profile(venue);
+        VenueProfile profile = profile(venue);
 
-        mockMvc.perform(delete("/api/venues/me/images/{imageId}", 999999L)
+        mockMvc.perform(delete("/api/venues/{venueId}/images/{imageId}", profile.getId(), 999999L)
                         .header(HttpHeaders.AUTHORIZATION, token(venue)))
                 .andExpect(status().isNotFound());
     }
 
-    @Test
-    void profileResponse_includesImagesOrderedByPosition() throws Exception {
-        User venue = venueUser();
-        VenueProfile profile = profile(venue);
-        Instant now = Instant.now();
-        venueImageRepository.save(VenueImage.create(
-                profile, "venues/" + profile.getId() + "/" + UUID.randomUUID(), (short) 1,
-                1000, 500, now));
-        venueImageRepository.save(VenueImage.create(
-                profile, "venues/" + profile.getId() + "/" + UUID.randomUUID(), (short) 2,
-                800, 400, now));
-
-        mockMvc.perform(get("/api/venues/me")
-                        .header(HttpHeaders.AUTHORIZATION, token(venue)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.images.length()").value(2))
-                .andExpect(jsonPath("$.images[0].position").value(1))
-                .andExpect(jsonPath("$.images[1].position").value(2))
-                .andExpect(header().exists("Content-Type"));
-    }
+    // ----------------------------------------------------------- provider
 
     @Test
-    void venueSummaryProvider_returnsTheProfileNameAndCardImageForTheEventFeed() throws Exception {
-        User venue = venueUser();
-        VenueProfile profile = profile(venue);
+    void venueSummaryProvider_isKeyedByVenuePageIdAndChecksOwnership() throws Exception {
+        User owner = venueUser();
+        VenueProfile profile = profile(owner, "Summarised Venue");
         VenueImage image = venueImageRepository.save(VenueImage.create(
                 profile, "venues/" + profile.getId() + "/" + UUID.randomUUID(), (short) 1,
                 1000, 500, Instant.now()));
+        User other = venueUser();
 
-        Map<Long, VenueSummary> summaries = venueService.summariesFor(List.of(venue.getId()));
+        Map<Long, VenueSummary> summaries = venueService.summariesFor(List.of(profile.getId()));
 
-        assertThat(summaries).containsEntry(venue.getId(), new VenueSummary(
-                "The Venue",
+        assertThat(summaries).containsEntry(profile.getId(), new VenueSummary(
+                "Summarised Venue",
                 "/media/" + image.getObjectKey() + "-480.jpg"));
+        assertThat(venueService.isOwnedBy(profile.getId(), owner.getId())).isTrue();
+        assertThat(venueService.isOwnedBy(profile.getId(), other.getId())).isFalse();
+        assertThat(venueService.isOwnedBy(999999L, owner.getId())).isFalse();
     }
 }

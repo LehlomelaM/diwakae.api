@@ -22,7 +22,6 @@ import co.za.diwakae.event.image.ProcessedImage;
 import co.za.diwakae.genre.Genre;
 import co.za.diwakae.genre.GenreRepository;
 import co.za.diwakae.genre.GenreService;
-import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -106,14 +105,15 @@ public class EventService {
     }
 
     @Transactional
-    public EventResponse createEvent(EventRequest request, Long venueId) {
-        User venue = venueAccount(venueId);
+    public EventResponse createEvent(EventRequest request, Long userId) {
+        requireAccount(userId);
+        requireVenueOwned(request.venueId(), userId);
         requireFutureDate(request.eventDate());
         City city = cityById(request.cityId());
         List<Genre> genres = resolveGenres(request.genreIds());
 
         Event event = Event.builder()
-                .venue(venue)
+                .venueProfileId(request.venueId())
                 .title(request.title())
                 .description(request.description())
                 .eventDate(toSast(request.eventDate()))
@@ -134,21 +134,21 @@ public class EventService {
     /** Public detail view used for direct links and by the venue edit form. */
     @Transactional(readOnly = true)
     public EventResponse getEvent(Long eventId) {
-        Event event = eventRepository.findWithVenueAndCityById(eventId)
+        Event event = eventRepository.findWithCityById(eventId)
                 .orElseThrow(EventNotFoundException::new);
         return toResponse(event, venueSummaries(List.of(event)));
     }
 
     /**
      * Partial update: an absent field keeps its current value, a present field is validated exactly
-     * like creation. The owner check answers 404 for another venue's event so the endpoint never
-     * confirms that an event the caller cannot change exists.
+     * like creation. The owner check answers 404 for an event owned by another account's venue page
+     * so the endpoint never confirms that an event the caller cannot change exists.
      */
     @Transactional
-    public EventResponse updateEvent(Long eventId, EventPatchRequest request, Long venueId) {
-        Event event = eventRepository.findWithVenueAndCityById(eventId)
+    public EventResponse updateEvent(Long eventId, EventPatchRequest request, Long userId) {
+        Event event = eventRepository.findWithCityById(eventId)
                 .orElseThrow(EventNotFoundException::new);
-        requireOwnerOrHide(event, venueId);
+        requireOwnerOrHide(event, userId);
 
         if (request.title() != null) {
             if (request.title().isBlank()) {
@@ -182,12 +182,12 @@ public class EventService {
      * nginx can no longer reach through any row, which is logged and harmless; the client still gets
      * 204 because the event really is gone.</p>
      */
-    public void deleteEvent(Long eventId, Long venueId) {
+    public void deleteEvent(Long eventId, Long userId) {
         List<String> objectKeys = Objects.requireNonNull(
                 transactionTemplate.execute(status -> {
                     Event event = eventRepository.findWithImagesById(eventId)
                             .orElseThrow(EventNotFoundException::new);
-                    requireOwnerOrHide(event, venueId);
+                    requireOwnerOrHide(event, userId);
                     List<String> keys = event.getImages().stream()
                             .map(EventImage::getObjectKey)
                             .toList();
@@ -209,17 +209,17 @@ public class EventService {
         return mapPage(events);
     }
 
-    /** The authenticated venue's own events, past and future, newest date last. */
+    /** A venue page's public events, past and future, ordered by event date. */
     @Transactional(readOnly = true)
-    public Page<EventResponse> getEventsForVenue(Long venueId, int page, int size) {
-        Page<Event> events = eventRepository.findByVenueId(venueId, pageable(page, size));
+    public Page<EventResponse> getEventsForVenueProfile(Long venueProfileId, int page, int size) {
+        Page<Event> events = eventRepository.findByVenueProfileId(venueProfileId, pageable(page, size));
         return mapPage(events);
     }
 
-    public EventImageResponse addImage(Long eventId, MultipartFile file, Long venueId) {
+    public EventImageResponse addImage(Long eventId, MultipartFile file, Long userId) {
         // Phase 1: a short read-only check so an unauthorised caller or a full event never pays
         // for decoding/resizing/disk writes. Only simple values are needed from this transaction.
-        requireImageSlot(eventId, venueId);
+        requireImageSlot(eventId, userId);
 
         // Phase 2: processing and disk writes happen outside any database transaction.
         ProcessedImage processed = imageProcessor.process(file);
@@ -231,7 +231,7 @@ public class EventService {
             EventImageResponse response = transactionTemplate.execute(status -> {
                 Event event = eventRepository.findWithImagesByIdForUpdate(eventId)
                         .orElseThrow(EventNotFoundException::new);
-                requireOwner(event, venueId);
+                requireOwner(event, userId);
                 short position = nextFreePosition(event);
 
                 EventImage image = EventImage.builder()
@@ -254,12 +254,12 @@ public class EventService {
         }
     }
 
-    public void deleteImage(Long eventId, Long imageId, Long venueId) {
+    public void deleteImage(Long eventId, Long imageId, Long userId) {
         String objectKey = Objects.requireNonNull(
                 transactionTemplate.execute(status -> {
                     Event event = eventRepository.findWithImagesById(eventId)
                             .orElseThrow(EventNotFoundException::new);
-                    requireOwner(event, venueId);
+                    requireOwner(event, userId);
 
                     EventImage image = event.getImages().stream()
                             .filter(candidate -> candidate.getId().equals(imageId))
@@ -286,11 +286,11 @@ public class EventService {
                 dateRange().orElse(null));
     }
 
-    private void requireImageSlot(Long eventId, Long venueId) {
+    private void requireImageSlot(Long eventId, Long userId) {
         readOnlyTransactionTemplate.executeWithoutResult(status -> {
             Event event = eventRepository.findWithImagesById(eventId)
                     .orElseThrow(EventNotFoundException::new);
-            requireOwner(event, venueId);
+            requireOwner(event, userId);
             nextFreePosition(event);
         });
     }
@@ -304,23 +304,37 @@ public class EventService {
         }
     }
 
-    private void requireOwner(Event event, Long venueId) {
-        if (!isOwner(event, venueId)) {
+    private void requireOwner(Event event, Long userId) {
+        if (!isOwnedBy(event.getVenueProfileId(), userId)) {
             throw new EventForbiddenException();
         }
     }
 
     /** Same check as {@link #requireOwner}, but a stranger is told the event does not exist. */
-    private void requireOwnerOrHide(Event event, Long venueId) {
-        if (!isOwner(event, venueId)) {
+    private void requireOwnerOrHide(Event event, Long userId) {
+        if (!isOwnedBy(event.getVenueProfileId(), userId)) {
             throw new EventNotFoundException();
         }
     }
 
-    private static boolean isOwner(Event event, Long venueId) {
-        return venueId != null
-                && event.getVenue() != null
-                && venueId.equals(event.getVenue().getId());
+    /**
+     * Ownership lives in the venue feature. Without a provider no venue page can be proven to
+     * belong to the caller, so the check fails closed rather than letting an unverifiable write
+     * through.
+     */
+    private boolean isOwnedBy(Long venueProfileId, Long userId) {
+        if (venueProfileId == null || userId == null) {
+            return false;
+        }
+        return venueSummaryProvider
+                .map(provider -> provider.isOwnedBy(venueProfileId, userId))
+                .orElse(false);
+    }
+
+    private void requireVenueOwned(Long venueProfileId, Long userId) {
+        if (!isOwnedBy(venueProfileId, userId)) {
+            throw new VenueNotOwnedException();
+        }
     }
 
     private short nextFreePosition(Event event) {
@@ -353,18 +367,22 @@ public class EventService {
 
     /**
      * One profile lookup per page, never per event. Without an implementation the map is empty and
-     * every event falls back to the account name and no profile image.
+     * every event still maps, with no venue name or profile image.
      */
     private Map<Long, VenueSummary> venueSummaries(List<Event> events) {
         if (events.isEmpty()) {
             return Map.of();
         }
-        Set<Long> venueIds = events.stream()
-                .map(event -> event.getVenue().getId())
+        Set<Long> venueProfileIds = events.stream()
+                .map(Event::getVenueProfileId)
+                .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
+        if (venueProfileIds.isEmpty()) {
+            return Map.of();
+        }
         return venueSummaryProvider
                 .map(provider -> Objects.requireNonNull(
-                        provider.summariesFor(venueIds),
+                        provider.summariesFor(venueProfileIds),
                         "VenueSummaryProvider returned no map"))
                 .orElseGet(() -> Map.of());
     }
@@ -421,8 +439,8 @@ public class EventService {
         }
     }
 
-    private User venueAccount(Long venueId) {
-        return userRepository.findById(venueId)
+    private void requireAccount(Long userId) {
+        userRepository.findById(userId)
                 .orElseThrow(VenueAccountMissingException::new);
     }
 
@@ -438,9 +456,9 @@ public class EventService {
     }
 
     private EventResponse toResponse(Event event, Map<Long, VenueSummary> summaries) {
-        User venue = event.getVenue();
         City city = event.getCity();
-        Optional<VenueSummary> summary = Optional.ofNullable(summaries.get(venue.getId()));
+        Optional<VenueSummary> summary =
+                Optional.ofNullable(summaries.get(event.getVenueProfileId()));
 
         List<EventGenreResponse> genres = event.getGenres().stream()
                 .sorted(Comparator.comparingInt(EventGenre::getPosition))
@@ -457,9 +475,8 @@ public class EventService {
                 toSast(event.getEventDate()),
                 city.getId(),
                 city.getName(),
-                venue.getId(),
-                venue.getEmail(),
-                summary.map(VenueSummary::name).orElse(venue.getName()),
+                event.getVenueProfileId(),
+                summary.map(VenueSummary::name).orElse(null),
                 summary.map(VenueSummary::imageUrl).orElse(null),
                 genres,
                 mainGenre(genres),

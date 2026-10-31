@@ -18,6 +18,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
@@ -47,7 +50,10 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -84,6 +90,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class EventControllerIntegrationTest {
 
     private static final String VENUE_NAME = "The Venue";
+    private static final long VENUE_PROFILE_ID = 500L;
+    private static final long SECOND_VENUE_PROFILE_ID = 501L;
 
     /** All event dates are relative so the suite does not rot; 19:00 SAST keeps them deterministic. */
     private static final ZoneOffset SAST = ZoneOffset.ofHours(2);
@@ -105,9 +113,8 @@ class EventControllerIntegrationTest {
             fieldWithPath("eventDate").description("Event date normalized to SAST `+02:00`"),
             fieldWithPath("cityId").description("Identifier of the event city"),
             fieldWithPath("cityName").description("Name of the event city"),
-            fieldWithPath("venueId").description("Identifier of the owning venue account"),
-            fieldWithPath("venueEmail").description("Email of the owning venue"),
-            fieldWithPath("venueName").description("Public venue name: the venue profile's name when available, otherwise the account name"),
+            fieldWithPath("venueId").description("Identifier of the owning venue page (`venue_profiles.id`), not the account id"),
+            fieldWithPath("venueName").description("Public venue profile name; null when no venue summary is available").optional(),
             fieldWithPath("venueImageUrl").description("Relative URL of the venue profile's first image in card width; null when the venue has no image").optional(),
             fieldWithPath("genres").description("Ordered genres; position 1 is the main genre by convention"),
             fieldWithPath("genres[].genreId").description("Genre identifier"),
@@ -137,9 +144,8 @@ class EventControllerIntegrationTest {
             fieldWithPath("content[].eventDate").description("Event date normalized to SAST `+02:00`"),
             fieldWithPath("content[].cityId").description("Identifier of the event city"),
             fieldWithPath("content[].cityName").description("Name of the event city"),
-            fieldWithPath("content[].venueId").description("Identifier of the owning venue"),
-            fieldWithPath("content[].venueEmail").description("Email of the owning venue"),
-            fieldWithPath("content[].venueName").description("Public venue name: the venue profile's name when available, otherwise the account name"),
+            fieldWithPath("content[].venueId").description("Identifier of the owning venue page (`venue_profiles.id`), not the account id"),
+            fieldWithPath("content[].venueName").description("Public venue profile name; null when no venue summary is available").optional(),
             fieldWithPath("content[].venueImageUrl").description("Relative URL of the venue profile's first image in card width; null when the venue has no image").optional(),
             fieldWithPath("content[].genres").description("Ordered genres; position 1 is the main genre by convention"),
             fieldWithPath("content[].genres[].genreId").description("Genre identifier"),
@@ -185,6 +191,57 @@ class EventControllerIntegrationTest {
             parameterWithName("upcoming").description("When `true` (the default) only events on or after the current instant are returned; set `false` to include past events").optional()
     };
 
+    /**
+     * Offline stand-in for the venue feature's provider. The real implementation belongs to
+     * {@code diwakae-venue}; these tests only need deterministic summaries and ownership.
+     */
+    @TestConfiguration
+    static class VenueProviderStubConfiguration {
+
+        @Bean
+        @Primary
+        StubVenueSummaryProvider stubVenueSummaryProvider() {
+            return new StubVenueSummaryProvider();
+        }
+    }
+
+    static final class StubVenueSummaryProvider implements VenueSummaryProvider {
+
+        private final Map<Long, VenueSummary> summaries = new ConcurrentHashMap<>();
+        private final Map<Long, Long> owners = new ConcurrentHashMap<>();
+
+        void reset() {
+            summaries.clear();
+            owners.clear();
+        }
+
+        void register(Long venueProfileId, Long userId, String name, String imageUrl) {
+            owners.put(venueProfileId, userId);
+            summaries.put(venueProfileId, new VenueSummary(name, imageUrl));
+        }
+
+        @Override
+        public Map<Long, VenueSummary> summariesFor(Collection<Long> venueProfileIds) {
+            if (venueProfileIds == null || venueProfileIds.isEmpty()) {
+                return Map.of();
+            }
+            Map<Long, VenueSummary> found = new ConcurrentHashMap<>();
+            venueProfileIds.forEach(id -> {
+                VenueSummary summary = summaries.get(id);
+                if (summary != null) {
+                    found.put(id, summary);
+                }
+            });
+            return Map.copyOf(found);
+        }
+
+        @Override
+        public boolean isOwnedBy(Long venueProfileId, Long userId) {
+            return venueProfileId != null && userId != null
+                    && userId.equals(owners.get(venueProfileId));
+        }
+    }
+
     @TempDir
     static Path MEDIA_ROOT;
 
@@ -217,6 +274,9 @@ class EventControllerIntegrationTest {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private StubVenueSummaryProvider venueProvider;
 
     @MockitoSpyBean
     private ImageStorage imageStorage;
@@ -256,6 +316,11 @@ class EventControllerIntegrationTest {
         // The JWT `uid` must equal the persisted venue row's id so EventService's PK lookup succeeds.
         venueToken = token(Role.VENUE, venue.getEmail(), venue.getId());
         userToken = token(Role.USER, "user@example.com", venue.getId());
+
+        venueProvider.reset();
+        venueProvider.register(VENUE_PROFILE_ID, venue.getId(), VENUE_NAME, null);
+        venueProvider.register(SECOND_VENUE_PROFILE_ID, venue.getId(), "Second Venue", null);
+
         mockMvc = MockMvcBuilders.webAppContextSetup(context)
                 .apply(springSecurity())
                 .apply(documentationConfiguration(restDocumentation))
@@ -286,7 +351,7 @@ class EventControllerIntegrationTest {
 
     private Event event(String title, OffsetDateTime eventDate, City eventCity) {
         Event event = new Event();
-        event.setVenue(venue);
+        event.setVenueProfileId(VENUE_PROFILE_ID);
         event.setTitle(title);
         event.setCity(eventCity);
         event.setEventDate(eventDate);
@@ -391,7 +456,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Amapiano Night\",\"eventDate\":\"" + iso(at(1)) + "\"}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"venueId\":" + VENUE_PROFILE_ID + ",\"eventDate\":\"" + iso(at(1)) + "\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("cityId")));
     }
@@ -401,7 +466,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + "}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"venueId\":" + VENUE_PROFILE_ID + "}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("eventDate")));
     }
@@ -412,6 +477,7 @@ class EventControllerIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"venueId\":" + VENUE_PROFILE_ID
                                 + ",\"eventDate\":\"" + iso(at(-1)) + "\",\"genreIds\":["
                                 + amapiano.getId() + "]}"))
                 .andExpect(status().isBadRequest())
@@ -424,7 +490,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":999999,\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":[" + amapiano.getId() + "]}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":999999,\"venueId\":" + VENUE_PROFILE_ID + ",\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":[" + amapiano.getId() + "]}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("Unknown city")))
                 .andDo(document("events-create-unknown-city", responseFields(ERROR_RESPONSE)));
@@ -436,6 +502,7 @@ class EventControllerIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"venueId\":" + VENUE_PROFILE_ID
                                 + ",\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":[999999]}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("Unknown genre")))
@@ -448,6 +515,7 @@ class EventControllerIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"venueId\":" + VENUE_PROFILE_ID
                                 + ",\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":["
                                 + amapiano.getId() + "," + amapiano.getId() + "]}"))
                 .andExpect(status().isBadRequest())
@@ -461,6 +529,7 @@ class EventControllerIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"venueId\":" + VENUE_PROFILE_ID
                                 + ",\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":["
                                 + amapiano.getId() + "," + house.getId() + "," + kwaito.getId() + "," + amapiano.getId() + "]}"))
                 .andExpect(status().isBadRequest())
@@ -503,7 +572,8 @@ class EventControllerIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"Live Amapiano Night\",\"description\":\"An evening of live amapiano.\",\"cityId\":"
-                                + city.getId() + ",\"eventDate\":\"" + iso(eventDate) + "\",\"genreIds\":["
+                                + city.getId() + ",\"venueId\":" + VENUE_PROFILE_ID
+                                + ",\"eventDate\":\"" + iso(eventDate) + "\",\"genreIds\":["
                                 + amapiano.getId() + "," + house.getId() + "]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").isNumber())
@@ -512,8 +582,8 @@ class EventControllerIntegrationTest {
                 .andExpect(jsonPath("$.cityId").value(city.getId().intValue()))
                 .andExpect(jsonPath("$.cityName").value("Cape Town"))
                 .andExpect(jsonPath("$.eventDate").value(iso(eventDate)))
-                .andExpect(jsonPath("$.venueId").value(venue.getId().intValue()))
-                .andExpect(jsonPath("$.venueEmail").value("venue@example.com"))
+                .andExpect(jsonPath("$.venueId").value((int) VENUE_PROFILE_ID))
+                .andExpect(jsonPath("$.venueEmail").doesNotExist())
                 .andExpect(jsonPath("$.venueName").value(VENUE_NAME))
                 .andExpect(jsonPath("$.genres.length()").value(2))
                 .andExpect(jsonPath("$.genres[0].genreId").value(amapiano.getId().intValue()))
@@ -530,6 +600,7 @@ class EventControllerIntegrationTest {
                                 fieldWithPath("description").description("Optional event description").optional(),
                                 fieldWithPath("eventDate").description("ISO 8601 offset date-time; must be in the future, normalized to SAST `+02:00`"),
                                 fieldWithPath("cityId").description("Identifier of the city where the event takes place"),
+                                fieldWithPath("venueId").description("Identifier of the caller's venue page (`venue_profiles.id`); the caller must own it"),
                                 fieldWithPath("genreIds").description("Required ordered genre ids (1 to 3); position 1 is the main genre")),
                         responseFields(
                                 fieldWithPath("id").description("Auto-increment event identifier"),
@@ -538,9 +609,8 @@ class EventControllerIntegrationTest {
                                 fieldWithPath("eventDate").description("Event date normalized to SAST `+02:00`"),
                                 fieldWithPath("cityId").description("Identifier of the event city"),
                                 fieldWithPath("cityName").description("Name of the event city"),
-                                fieldWithPath("venueId").description("Identifier of the owning venue"),
-                                fieldWithPath("venueEmail").description("Email of the owning venue"),
-                                fieldWithPath("venueName").description("Public venue name: the venue profile's name when available, otherwise the account name"),
+                                fieldWithPath("venueId").description("Identifier of the owning venue page (`venue_profiles.id`), not the account id"),
+                                fieldWithPath("venueName").description("Public venue profile name; null when no venue summary is available").optional(),
                                 fieldWithPath("venueImageUrl").description("Relative URL of the venue profile's first image in card width; null when the venue has no image").optional(),
                                 fieldWithPath("genres").description("Ordered genres; position 1 is the main genre by convention"),
                                 fieldWithPath("genres[].genreId").description("Genre identifier"),
@@ -563,11 +633,39 @@ class EventControllerIntegrationTest {
     }
 
     @Test
+    void createEvent_returns400ForMissingVenueId() throws Exception {
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":["
+                                + amapiano.getId() + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("venueId")));
+    }
+
+    @Test
+    void createEvent_returns404ForAVenuePageTheCallerDoesNotOwn() throws Exception {
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"venueId\":999999,\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":["
+                                + amapiano.getId() + "]}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.message").value("Venue not found"))
+                .andDo(document("events-create-foreign-venue", responseFields(ERROR_RESPONSE)));
+
+        assertThat(eventRepository.count()).isZero();
+    }
+
+    @Test
     void createEvent_returns400ForMissingGenreIds() throws Exception {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"" + iso(at(1)) + "\"}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"venueId\":" + VENUE_PROFILE_ID + ",\"eventDate\":\"" + iso(at(1)) + "\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("genreIds")))
                 .andExpect(jsonPath("$.message").value(containsString("must contain at least 1 genre id")))
@@ -580,6 +678,7 @@ class EventControllerIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId()
+                                + ",\"venueId\":" + VENUE_PROFILE_ID
                                 + ",\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":[]}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("genreIds")))
@@ -594,7 +693,7 @@ class EventControllerIntegrationTest {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"eventDate\":\"" + utcDate + "\",\"genreIds\":[" + amapiano.getId() + "]}"))
+                        .content("{\"title\":\"Live Amapiano Night\",\"cityId\":" + city.getId() + ",\"venueId\":" + VENUE_PROFILE_ID + ",\"eventDate\":\"" + utcDate + "\",\"genreIds\":[" + amapiano.getId() + "]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.eventDate").value(iso(sastDate)));
     }
@@ -923,6 +1022,8 @@ class EventControllerIntegrationTest {
                 .andExpect(jsonPath("$.content[0].eventDate").value(iso(earlier)))
                 .andExpect(jsonPath("$.content[0].cityId").value(city.getId().intValue()))
                 .andExpect(jsonPath("$.content[0].cityName").value("Cape Town"))
+                .andExpect(jsonPath("$.content[0].venueId").value((int) VENUE_PROFILE_ID))
+                .andExpect(jsonPath("$.content[0].venueEmail").doesNotExist())
                 .andExpect(jsonPath("$.content[0].venueName").value(VENUE_NAME))
                 .andExpect(jsonPath("$.content[0].genres[0].genreName").value("Amapiano"))
                 .andExpect(jsonPath("$.content[0].genres[0].position").value(1))
@@ -1100,7 +1201,7 @@ class EventControllerIntegrationTest {
                 .andExpect(jsonPath("$.eventDate").value(iso(at(2))))
                 .andExpect(jsonPath("$.cityId").value(city.getId().intValue()))
                 .andExpect(jsonPath("$.cityName").value("Cape Town"))
-                .andExpect(jsonPath("$.venueId").value(venue.getId().intValue()))
+                .andExpect(jsonPath("$.venueId").value((int) VENUE_PROFILE_ID))
                 .andExpect(jsonPath("$.venueName").value(VENUE_NAME))
                 .andExpect(jsonPath("$.venueImageUrl").doesNotExist())
                 .andExpect(jsonPath("$.genres.length()").value(2))
@@ -1328,34 +1429,50 @@ class EventControllerIntegrationTest {
                 .andExpect(status().isForbidden());
     }
 
-    // -------------------------------------------------------- the venue's own events
+    // ------------------------------------------------------ venue page events
 
     @Test
-    void getMyEvents_returnsOnlyTheAuthenticatedVenuesEventsPaged() throws Exception {
+    void createEvent_assignsTheEventToTheRequestedVenuePage() throws Exception {
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Second Venue Night\",\"cityId\":" + city.getId()
+                                + ",\"venueId\":" + SECOND_VENUE_PROFILE_ID
+                                + ",\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":["
+                                + amapiano.getId() + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.venueId").value((int) SECOND_VENUE_PROFILE_ID));
+
+        mockMvc.perform(get("/api/venues/{venueId}/events?page=0&size=10", SECOND_VENUE_PROFILE_ID))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].title").value("Second Venue Night"));
+
+        mockMvc.perform(get("/api/venues/{venueId}/events?page=0&size=10", VENUE_PROFILE_ID))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+    }
+
+    @Test
+    void getVenueEvents_returnsOnlyThatVenuePagesEventsPaged() throws Exception {
         eventRepository.save(withGenres(event("First", at(1)), amapiano));
         eventRepository.save(withGenres(event("Second", at(2)), house));
         eventRepository.save(withGenres(event("Third", at(3)), kwaito));
-        User other = userRepository.save(User.builder()
-                .email("other@example.com")
-                .name("Other Venue")
-                .passwordHash(passwordEncoder.encode("secret123"))
-                .role(Role.VENUE)
-                .createdAt(Instant.now())
-                .build());
         Event foreign = event("Foreign", at(4));
-        foreign.setVenue(other);
+        foreign.setVenueProfileId(SECOND_VENUE_PROFILE_ID);
         eventRepository.save(withGenres(foreign, house));
 
-        mockMvc.perform(get("/api/venues/me/events?page=0&size=2")
-                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+        mockMvc.perform(get("/api/venues/{venueId}/events?page=0&size=2", VENUE_PROFILE_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(3))
                 .andExpect(jsonPath("$.totalPages").value(2))
                 .andExpect(jsonPath("$.content.length()").value(2))
                 .andExpect(jsonPath("$.content[0].title").value("First"))
                 .andExpect(jsonPath("$.content[1].title").value("Second"))
-                .andExpect(jsonPath("$.content[0].venueId").value(venue.getId().intValue()))
+                .andExpect(jsonPath("$.content[0].venueId").value((int) VENUE_PROFILE_ID))
                 .andDo(document("events-my-list",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page (`venue_profiles.id`)")),
                         queryParameters(
                                 parameterWithName("page").description("Zero-based page number (default 0)").optional(),
                                 parameterWithName("size").description("Events per page (default 10, must be between 1 and 100)").optional()),
@@ -1363,12 +1480,11 @@ class EventControllerIntegrationTest {
     }
 
     @Test
-    void getMyEvents_includesPastEvents() throws Exception {
+    void getVenueEvents_includesPastEvents() throws Exception {
         eventRepository.save(withGenres(event("Past Event", at(-3)), amapiano));
         eventRepository.save(withGenres(event("Future Event", at(3)), amapiano));
 
-        mockMvc.perform(get("/api/venues/me/events?page=0&size=10")
-                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+        mockMvc.perform(get("/api/venues/{venueId}/events?page=0&size=10", VENUE_PROFILE_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(2))
                 .andExpect(jsonPath("$.content[0].title").value("Past Event"))
@@ -1376,24 +1492,28 @@ class EventControllerIntegrationTest {
     }
 
     @Test
-    void getMyEvents_returns400WhenSizeExceedsOneHundred() throws Exception {
-        mockMvc.perform(get("/api/venues/me/events?page=0&size=101")
-                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+    void getVenueEvents_returns400WhenSizeExceedsOneHundred() throws Exception {
+        mockMvc.perform(get("/api/venues/{venueId}/events?page=0&size=101", VENUE_PROFILE_ID))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("size must be between 1 and 100")));
     }
 
+    /**
+     * The venue page list is public. This needs the security chain to permit
+     * {@code GET /api/venues/{venueId}/events}; the event feature cannot widen it.
+     */
     @Test
-    void getMyEvents_returns401WithoutAToken() throws Exception {
-        mockMvc.perform(get("/api/venues/me/events"))
-                .andExpect(status().isUnauthorized());
-    }
+    void getVenueEvents_isPublicEvenForAUserToken() throws Exception {
+        eventRepository.save(withGenres(event("Public Event", at(1)), amapiano));
 
-    @Test
-    void getMyEvents_returns403ForUserRole() throws Exception {
-        mockMvc.perform(get("/api/venues/me/events")
+        mockMvc.perform(get("/api/venues/{venueId}/events", VENUE_PROFILE_ID))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        mockMvc.perform(get("/api/venues/{venueId}/events", VENUE_PROFILE_ID)
                         .header(HttpHeaders.AUTHORIZATION, bearer(userToken)))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
     }
 
     /** A second VENUE account, used by the ownership tests. */

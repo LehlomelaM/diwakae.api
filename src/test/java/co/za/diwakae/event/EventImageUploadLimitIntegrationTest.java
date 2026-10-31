@@ -97,7 +97,7 @@ class EventImageUploadLimitIntegrationTest {
         City city = cityRepository.save(City.builder().name("Cape Town").build());
         Genre genre = genreRepository.save(Genre.builder().name("Amapiano").build());
         Event event = Event.builder()
-                .venue(venue)
+                .venueProfileId(500L)
                 .city(city)
                 .title("Image Event")
                 .eventDate(OffsetDateTime.now(ZoneOffset.ofHours(2)).plusDays(1))

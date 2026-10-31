@@ -11,6 +11,7 @@ import co.za.diwakae.event.image.MediaStorageException;
 import co.za.diwakae.event.image.MediaUrlBuilder;
 import co.za.diwakae.event.image.ProcessedImage;
 import co.za.diwakae.event.image.ProcessedVariant;
+import co.za.diwakae.venue.dto.VenueCreateRequest;
 import co.za.diwakae.venue.dto.VenueImageResponse;
 import co.za.diwakae.venue.dto.VenueProfileRequest;
 import co.za.diwakae.venue.dto.VenueProfileResponse;
@@ -53,6 +54,7 @@ class VenueServiceTest {
 
     private static final long ACCOUNT_ID = 1L;
     private static final long PROFILE_ID = 9L;
+    private static final long SECOND_PROFILE_ID = 10L;
     private static final long OTHER_ACCOUNT_ID = 2L;
 
     @Mock
@@ -101,10 +103,14 @@ class VenueServiceTest {
     }
 
     private VenueProfile profile() {
+        return profile(ACCOUNT_ID, PROFILE_ID, "The Venue");
+    }
+
+    private VenueProfile profile(long accountId, long profileId, String name) {
         Instant now = Instant.now();
         VenueProfile profile = new VenueProfile(
-                ACCOUNT_ID,
-                "The Venue",
+                accountId,
+                name,
                 "Nomsa",
                 "0115550100",
                 "1 Main Road",
@@ -114,7 +120,7 @@ class VenueServiceTest {
                 "Live music on weekends.",
                 now,
                 now);
-        profile.setId(PROFILE_ID);
+        profile.setId(profileId);
         return profile;
     }
 
@@ -136,24 +142,108 @@ class VenueServiceTest {
         return profile;
     }
 
-    private VenueImage image(long id, String objectKey, short position, int width, int height) {
-        VenueImage image = VenueImage.create(profile(), objectKey, position, width, height, Instant.now());
+    private VenueImage image(VenueProfile profile, long id, String objectKey, short position,
+                             int width, int height) {
+        VenueImage image = VenueImage.create(profile, objectKey, position, width, height, Instant.now());
         image.setId(id);
         return image;
     }
 
-    // --------------------------------------------------------------- read
+    // --------------------------------------------------------------- create
 
     @Test
-    void getProfile_mapsTheProfileAndItsImages() {
+    void createProfile_usesTheAccountFromThePrincipalAndSafeDefaults() {
+        given(venueProfileRepository.save(any(VenueProfile.class)))
+                .willAnswer(invocation -> invocation.getArgument(0));
+
+        VenueProfileResponse response = venueService.createProfile(
+                ACCOUNT_ID, new VenueCreateRequest("New Venue", null, null, null, null, null, null, null));
+
+        assertThat(response.venueName()).isEqualTo("New Venue");
+        assertThat(response.contactPerson()).isEqualTo("New Venue");
+        assertThat(response.phone()).isEmpty();
+        assertThat(response.streetAddress()).isEmpty();
+        assertThat(response.suburb()).isEmpty();
+        assertThat(response.postalCode()).isEmpty();
+        assertThat(response.venueType()).isEqualTo("OTHER");
+        assertThat(response.description()).isNull();
+        assertThat(response.images()).isEmpty();
+
+        ArgumentCaptor<VenueProfile> captor = ArgumentCaptor.forClass(VenueProfile.class);
+        verify(venueProfileRepository).save(captor.capture());
+        assertThat(captor.getValue().getUserId()).isEqualTo(ACCOUNT_ID);
+        assertThat(captor.getValue().getCreatedAt()).isNotNull();
+    }
+
+    @Test
+    void createProfile_createsSeveralVenuesForOneAccount() {
+        given(venueProfileRepository.save(any(VenueProfile.class)))
+                .willAnswer(invocation -> invocation.getArgument(0));
+
+        VenueProfileResponse first = venueService.createProfile(
+                ACCOUNT_ID, new VenueCreateRequest("First", "Nomsa", "0115550100", "1 Main Road",
+                        "Braamfontein", "2001", VenueType.LIVE_MUSIC_VENUE, "One"));
+        VenueProfileResponse second = venueService.createProfile(
+                ACCOUNT_ID, new VenueCreateRequest("Second", null, null, null, null, null, null, null));
+
+        assertThat(first.venueName()).isEqualTo("First");
+        assertThat(first.venueType()).isEqualTo("LIVE_MUSIC_VENUE");
+        assertThat(second.venueName()).isEqualTo("Second");
+        assertThat(second.contactPerson()).isEqualTo("Second");
+        verify(venueProfileRepository, org.mockito.Mockito.times(2)).save(any(VenueProfile.class));
+    }
+
+    @Test
+    void createProfile_rejectsAMissingVenueName() {
+        assertThatThrownBy(() -> venueService.createProfile(
+                ACCOUNT_ID, new VenueCreateRequest(null, null, null, null, null, null, null, null)))
+                .isInstanceOf(InvalidVenueProfileException.class)
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("venueName");
+
+        verify(venueProfileRepository, never()).save(any());
+    }
+
+    @Test
+    void createProfile_rejectsABlankVenueName() {
+        assertThatThrownBy(() -> venueService.createProfile(
+                ACCOUNT_ID, new VenueCreateRequest("  ", null, null, null, null, null, null, null)))
+                .isInstanceOf(InvalidVenueProfileException.class)
+                .hasMessageContaining("venueName");
+    }
+
+    @Test
+    void createProfile_rejectsAFieldLongerThanItsColumn() {
+        assertThatThrownBy(() -> venueService.createProfile(
+                ACCOUNT_ID, new VenueCreateRequest("Venue", null, "x".repeat(65), null, null, null, null, null)))
+                .isInstanceOf(InvalidVenueProfileException.class)
+                .hasMessageContaining("phone");
+    }
+
+    // ---------------------------------------------------------------- read
+
+    @Test
+    void getProfiles_returnsEveryVenueOwnedByTheAccount() {
+        given(venueProfileRepository.findByUserIdOrderByIdAsc(ACCOUNT_ID))
+                .willReturn(List.of(profile(ACCOUNT_ID, PROFILE_ID, "First"),
+                        profile(ACCOUNT_ID, SECOND_PROFILE_ID, "Second")));
+
+        List<VenueProfileResponse> profiles = venueService.getProfiles(ACCOUNT_ID);
+
+        assertThat(profiles).extracting(VenueProfileResponse::venueName)
+                .containsExactly("First", "Second");
+    }
+
+    @Test
+    void getPublicProfile_mapsTheVenueAndItsImages() {
         VenueProfile profile = profile();
-        VenueImage image = image(8L, "venues/9/key", (short) 1, 1000, 500);
+        VenueImage image = image(profile, 8L, "venues/9/key", (short) 1, 1000, 500);
         profile.getImages().add(image);
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile));
+        given(venueProfileRepository.findWithImagesById(PROFILE_ID)).willReturn(Optional.of(profile));
         given(mediaUrlBuilder.url("venues/9/key", 480)).willReturn("/media/venues/9/key-480.jpg");
         given(mediaUrlBuilder.url("venues/9/key", 960)).willReturn("/media/venues/9/key-960.jpg");
 
-        VenueProfileResponse response = venueService.getProfile(ACCOUNT_ID);
+        VenueProfileResponse response = venueService.getPublicProfile(PROFILE_ID);
 
         assertThat(response.id()).isEqualTo(PROFILE_ID);
         assertThat(response.venueName()).isEqualTo("The Venue");
@@ -171,10 +261,10 @@ class VenueServiceTest {
     }
 
     @Test
-    void getProfile_throws404WhenThereIsNoProfileRow() {
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.empty());
+    void getPublicProfile_throws404WhenThereIsNoVenueRow() {
+        given(venueProfileRepository.findWithImagesById(PROFILE_ID)).willReturn(Optional.empty());
 
-        assertThatThrownBy(() -> venueService.getProfile(ACCOUNT_ID))
+        assertThatThrownBy(() -> venueService.getPublicProfile(PROFILE_ID))
                 .isInstanceOf(VenueProfileNotFoundException.class)
                 .isInstanceOf(ResourceNotFoundException.class);
     }
@@ -184,9 +274,11 @@ class VenueServiceTest {
     @Test
     void updateProfile_changesOnlyTheProvidedFields() {
         VenueProfile profile = profile();
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
 
         VenueProfileResponse response = venueService.updateProfile(
+                PROFILE_ID,
                 ACCOUNT_ID,
                 new VenueProfileRequest("Renamed", null, null, null, null, null, null, null));
 
@@ -204,9 +296,11 @@ class VenueServiceTest {
     @Test
     void updateProfile_acceptsVenueTypeOtherAndKeepsBackfilledEmptyStringsEditable() {
         VenueProfile profile = backfilledProfile();
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
 
         VenueProfileResponse response = venueService.updateProfile(
+                PROFILE_ID,
                 ACCOUNT_ID,
                 new VenueProfileRequest(null, null, "0215550100", null, null, null, VenueType.OTHER, null));
 
@@ -220,9 +314,11 @@ class VenueServiceTest {
 
     @Test
     void updateProfile_rejectsABlankRequiredField() {
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile()));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile()));
 
         assertThatThrownBy(() -> venueService.updateProfile(
+                PROFILE_ID,
                 ACCOUNT_ID,
                 new VenueProfileRequest("  ", null, null, null, null, null, null, null)))
                 .isInstanceOf(InvalidVenueProfileException.class)
@@ -232,9 +328,11 @@ class VenueServiceTest {
 
     @Test
     void updateProfile_rejectsAFieldLongerThanItsColumn() {
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile()));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile()));
 
         assertThatThrownBy(() -> venueService.updateProfile(
+                PROFILE_ID,
                 ACCOUNT_ID,
                 new VenueProfileRequest(null, null, "x".repeat(65), null, null, null, null, null)))
                 .isInstanceOf(InvalidVenueProfileException.class)
@@ -243,11 +341,13 @@ class VenueServiceTest {
     }
 
     @Test
-    void updateProfile_throws404WhenThereIsNoProfileRow() {
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.empty());
+    void updateProfile_throws404ForAnotherAccountsVenue() {
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, OTHER_ACCOUNT_ID))
+                .willReturn(Optional.empty());
 
         assertThatThrownBy(() -> venueService.updateProfile(
-                ACCOUNT_ID,
+                PROFILE_ID,
+                OTHER_ACCOUNT_ID,
                 new VenueProfileRequest("Renamed", null, null, null, null, null, null, null)))
                 .isInstanceOf(VenueProfileNotFoundException.class)
                 .isInstanceOf(ResourceNotFoundException.class);
@@ -256,11 +356,12 @@ class VenueServiceTest {
     // ------------------------------------------------------------- images
 
     @Test
-    void addImage_storesUnderVenuesNamespaceAtTheFirstFreePosition() {
+    void addImage_storesUnderTheVenueNamespaceAtTheFirstFreePosition() {
         VenueProfile profile = profile();
-        profile.getImages().add(image(7L, "venues/9/first", (short) 1, 800, 400));
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile));
-        given(venueProfileRepository.findByUserIdForUpdate(ACCOUNT_ID)).willReturn(Optional.of(profile));
+        profile.getImages().add(image(profile, 7L, "venues/9/first", (short) 1, 800, 400));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
+        given(venueProfileRepository.findByIdForUpdate(PROFILE_ID)).willReturn(Optional.of(profile));
 
         MultipartFile file = new MockMultipartFile(
                 "file", "photo.jpg", "image/jpeg", "image-bytes".getBytes(StandardCharsets.UTF_8));
@@ -278,7 +379,7 @@ class VenueServiceTest {
         given(mediaUrlBuilder.url("venues/9/new", 480)).willReturn("/media/venues/9/new-480.jpg");
         given(mediaUrlBuilder.url("venues/9/new", 960)).willReturn("/media/venues/9/new-960.jpg");
 
-        VenueImageResponse response = venueService.addImage(ACCOUNT_ID, file);
+        VenueImageResponse response = venueService.addImage(PROFILE_ID, ACCOUNT_ID, file);
 
         assertThat(response.id()).isEqualTo(9L);
         assertThat(response.position()).isEqualTo(2);
@@ -295,14 +396,15 @@ class VenueServiceTest {
     }
 
     @Test
-    void addImage_throws409WhenTheProfileAlreadyHasThreeImages() {
+    void addImage_throws409WhenThatVenueAlreadyHasThreeImages() {
         VenueProfile profile = profile();
         for (short position = 1; position <= 3; position++) {
-            profile.getImages().add(image(position, "venues/9/" + position, position, 800, 600));
+            profile.getImages().add(image(profile, position, "venues/9/" + position, position, 800, 600));
         }
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
 
-        assertThatThrownBy(() -> venueService.addImage(ACCOUNT_ID, null))
+        assertThatThrownBy(() -> venueService.addImage(PROFILE_ID, ACCOUNT_ID, null))
                 .isInstanceOf(VenueImageLimitException.class)
                 .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("at most 3 images");
@@ -312,10 +414,46 @@ class VenueServiceTest {
     }
 
     @Test
+    void addImage_throws404ForAnotherAccountsVenueBeforeProcessing() {
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, OTHER_ACCOUNT_ID))
+                .willReturn(Optional.empty());
+
+        assertThatThrownBy(() -> venueService.addImage(PROFILE_ID, OTHER_ACCOUNT_ID, null))
+                .isInstanceOf(VenueProfileNotFoundException.class)
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        verify(imageProcessor, never()).process(any());
+    }
+
+    @Test
+    void addImage_deletesWrittenFilesWhenTheLockedOwnershipCheckFails() {
+        VenueProfile ownedCheck = profile();
+        VenueProfile foreign = profile(OTHER_ACCOUNT_ID, PROFILE_ID, "Foreign Venue");
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(ownedCheck));
+        given(venueProfileRepository.findByIdForUpdate(PROFILE_ID)).willReturn(Optional.of(foreign));
+
+        MultipartFile file = new MockMultipartFile(
+                "file", "photo.jpg", "image/jpeg", "image-bytes".getBytes(StandardCharsets.UTF_8));
+        ProcessedImage processed = new ProcessedImage(1000, 500,
+                List.of(new ProcessedVariant("card", 480, 240, new byte[] {1})));
+        given(imageProcessor.process(file)).willReturn(processed);
+        given(imageStorage.store(ImageNamespace.VENUES, PROFILE_ID, processed.variants()))
+                .willReturn("venues/9/new");
+
+        assertThatThrownBy(() -> venueService.addImage(PROFILE_ID, ACCOUNT_ID, file))
+                .isInstanceOf(VenueProfileNotFoundException.class);
+
+        verify(imageStorage).deleteAll("venues/9/new");
+        verify(venueImageRepository, never()).saveAndFlush(any(VenueImage.class));
+    }
+
+    @Test
     void addImage_deletesWrittenFilesWhenPersistenceFails() {
         VenueProfile profile = profile();
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile));
-        given(venueProfileRepository.findByUserIdForUpdate(ACCOUNT_ID)).willReturn(Optional.of(profile));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
+        given(venueProfileRepository.findByIdForUpdate(PROFILE_ID)).willReturn(Optional.of(profile));
 
         MultipartFile file = new MockMultipartFile(
                 "file", "photo.jpg", "image/jpeg", "image-bytes".getBytes(StandardCharsets.UTF_8));
@@ -327,7 +465,7 @@ class VenueServiceTest {
         given(venueImageRepository.saveAndFlush(any(VenueImage.class)))
                 .willThrow(new RuntimeException("database unavailable"));
 
-        assertThatThrownBy(() -> venueService.addImage(ACCOUNT_ID, file))
+        assertThatThrownBy(() -> venueService.addImage(PROFILE_ID, ACCOUNT_ID, file))
                 .isInstanceOf(RuntimeException.class)
                 .hasMessage("database unavailable");
 
@@ -337,11 +475,12 @@ class VenueServiceTest {
     @Test
     void deleteImage_removesTheRowThenTheFiles() {
         VenueProfile profile = profile();
-        VenueImage image = image(8L, "venues/9/key", (short) 1, 1000, 500);
+        VenueImage image = image(profile, 8L, "venues/9/key", (short) 1, 1000, 500);
         profile.getImages().add(image);
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
 
-        venueService.deleteImage(ACCOUNT_ID, 8L);
+        venueService.deleteImage(PROFILE_ID, 8L, ACCOUNT_ID);
 
         InOrder order = inOrder(venueImageRepository, imageStorage);
         order.verify(venueImageRepository).delete(image);
@@ -353,24 +492,27 @@ class VenueServiceTest {
     @Test
     void deleteImage_doesNotFailTheRequestWhenFileDeletionFails() {
         VenueProfile profile = profile();
-        VenueImage image = image(8L, "venues/9/key", (short) 1, 1000, 500);
+        VenueImage image = image(profile, 8L, "venues/9/key", (short) 1, 1000, 500);
         profile.getImages().add(image);
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile));
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
         willThrow(new MediaStorageException("disk unavailable", new IOException("boom")))
                 .given(imageStorage).deleteAll("venues/9/key");
 
-        assertThatCode(() -> venueService.deleteImage(ACCOUNT_ID, 8L)).doesNotThrowAnyException();
+        assertThatCode(() -> venueService.deleteImage(PROFILE_ID, 8L, ACCOUNT_ID))
+                .doesNotThrowAnyException();
 
         verify(venueImageRepository).delete(image);
         verify(venueImageRepository).flush();
     }
 
     @Test
-    void deleteImage_throws404ForAnImageThatIsNotOnTheCallersProfile() {
-        VenueProfile profile = profile();
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.of(profile));
+    void deleteImage_throws404ForAnImageOnAnotherVenueOfTheSameAccount() {
+        VenueProfile profile = profile(ACCOUNT_ID, SECOND_PROFILE_ID, "Other Venue");
+        given(venueProfileRepository.findByIdAndUserId(SECOND_PROFILE_ID, ACCOUNT_ID))
+                .willReturn(Optional.of(profile));
 
-        assertThatThrownBy(() -> venueService.deleteImage(ACCOUNT_ID, 8L))
+        assertThatThrownBy(() -> venueService.deleteImage(SECOND_PROFILE_ID, 8L, ACCOUNT_ID))
                 .isInstanceOf(VenueImageNotFoundException.class)
                 .isInstanceOf(ResourceNotFoundException.class);
 
@@ -379,12 +521,15 @@ class VenueServiceTest {
     }
 
     @Test
-    void deleteImage_throws404WhenTheAccountHasNoProfile() {
-        given(venueProfileRepository.findByUserId(ACCOUNT_ID)).willReturn(Optional.empty());
+    void deleteImage_throws404ForAnotherAccountsVenue() {
+        given(venueProfileRepository.findByIdAndUserId(PROFILE_ID, OTHER_ACCOUNT_ID))
+                .willReturn(Optional.empty());
 
-        assertThatThrownBy(() -> venueService.deleteImage(ACCOUNT_ID, 8L))
+        assertThatThrownBy(() -> venueService.deleteImage(PROFILE_ID, 8L, OTHER_ACCOUNT_ID))
                 .isInstanceOf(VenueProfileNotFoundException.class)
                 .isInstanceOf(ResourceNotFoundException.class);
+
+        verify(imageStorage, never()).deleteAll(any());
     }
 
     // ---------------------------------------------------------- summaries
@@ -392,41 +537,54 @@ class VenueServiceTest {
     @Test
     void summariesFor_returnsAnEmptyMapForAnEmptyInput() {
         assertThat(venueService.summariesFor(List.of())).isEmpty();
-        verify(venueProfileRepository, never()).findByUserIdIn(any());
+        verify(venueProfileRepository, never()).findByIdIn(any());
     }
 
     @Test
     void summariesFor_mapsTheProfileNameAndPositionOneImageAtCardWidth() {
         VenueProfile profile = profile();
-        profile.getImages().add(image(8L, "venues/9/key", (short) 1, 1000, 500));
-        given(venueProfileRepository.findByUserIdIn(Set.of(ACCOUNT_ID))).willReturn(List.of(profile));
+        profile.getImages().add(image(profile, 8L, "venues/9/key", (short) 1, 1000, 500));
+        given(venueProfileRepository.findByIdIn(Set.of(PROFILE_ID))).willReturn(List.of(profile));
         given(mediaUrlBuilder.url("venues/9/key", 480)).willReturn("/media/venues/9/key-480.jpg");
 
-        Map<Long, VenueSummary> summaries = venueService.summariesFor(List.of(ACCOUNT_ID));
+        Map<Long, VenueSummary> summaries = venueService.summariesFor(List.of(PROFILE_ID));
 
         assertThat(summaries).containsEntry(
-                ACCOUNT_ID, new VenueSummary("The Venue", "/media/venues/9/key-480.jpg"));
+                PROFILE_ID, new VenueSummary("The Venue", "/media/venues/9/key-480.jpg"));
     }
 
     @Test
     void summariesFor_returnsANullImageUrlWhenTheProfileHasNoImage() {
-        given(venueProfileRepository.findByUserIdIn(Set.of(ACCOUNT_ID))).willReturn(List.of(profile()));
+        given(venueProfileRepository.findByIdIn(Set.of(PROFILE_ID))).willReturn(List.of(profile()));
 
-        Map<Long, VenueSummary> summaries = venueService.summariesFor(List.of(ACCOUNT_ID));
+        Map<Long, VenueSummary> summaries = venueService.summariesFor(List.of(PROFILE_ID));
 
-        assertThat(summaries.get(ACCOUNT_ID).name()).isEqualTo("The Venue");
-        assertThat(summaries.get(ACCOUNT_ID).imageUrl()).isNull();
+        assertThat(summaries.get(PROFILE_ID).name()).isEqualTo("The Venue");
+        assertThat(summaries.get(PROFILE_ID).imageUrl()).isNull();
         verify(mediaUrlBuilder, never()).url(any(), anyInt());
     }
 
     @Test
-    void summariesFor_omitsAccountsWithoutAProfile() {
-        given(venueProfileRepository.findByUserIdIn(Set.of(ACCOUNT_ID, OTHER_ACCOUNT_ID)))
+    void summariesFor_isKeyedByProfileIdAndOmitsMissingProfiles() {
+        given(venueProfileRepository.findByIdIn(Set.of(PROFILE_ID, SECOND_PROFILE_ID)))
                 .willReturn(List.of(profile()));
 
         Map<Long, VenueSummary> summaries =
-                venueService.summariesFor(List.of(ACCOUNT_ID, OTHER_ACCOUNT_ID));
+                venueService.summariesFor(List.of(PROFILE_ID, SECOND_PROFILE_ID));
 
-        assertThat(summaries).containsOnlyKeys(ACCOUNT_ID);
+        assertThat(summaries).containsOnlyKeys(PROFILE_ID);
+    }
+
+    // ---------------------------------------------------------- ownership
+
+    @Test
+    void isOwnedBy_trueOnlyForTheAccountsOwnVenue() {
+        given(venueProfileRepository.existsByIdAndUserId(PROFILE_ID, ACCOUNT_ID)).willReturn(true);
+        given(venueProfileRepository.existsByIdAndUserId(PROFILE_ID, OTHER_ACCOUNT_ID)).willReturn(false);
+
+        assertThat(venueService.isOwnedBy(PROFILE_ID, ACCOUNT_ID)).isTrue();
+        assertThat(venueService.isOwnedBy(PROFILE_ID, OTHER_ACCOUNT_ID)).isFalse();
+        assertThat(venueService.isOwnedBy(null, ACCOUNT_ID)).isFalse();
+        assertThat(venueService.isOwnedBy(PROFILE_ID, null)).isFalse();
     }
 }

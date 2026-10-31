@@ -1,7 +1,6 @@
 package co.za.diwakae.event;
 
 import co.za.diwakae.city.City;
-import co.za.diwakae.user.User;
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -28,7 +27,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
-@Table(name = "events", indexes = @Index(name = "idx_events_city_id", columnList = "city_id"))
+@Table(name = "events", indexes = {
+        @Index(name = "idx_events_city_id", columnList = "city_id"),
+        @Index(name = "idx_events_venue_profile_id", columnList = "venue_profile_id")
+})
 @Getter
 @Setter
 @Builder
@@ -40,9 +42,15 @@ public class Event {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "venue_id", nullable = false)
-    private User venue;
+    /**
+     * The venue page that owns this event, as {@code venue_profiles.id}.
+     *
+     * <p>Deliberately a plain scalar: the venue feature owns {@code VenueProfile}, and mapping it
+     * here would create a package cycle between the event and venue features. Display data and
+     * ownership checks go through {@link VenueSummaryProvider} instead.</p>
+     */
+    @Column(name = "venue_profile_id")
+    private Long venueProfileId;
 
     @Column(nullable = false)
     private String title;
