@@ -125,11 +125,16 @@ you edit up to the standard, and report violations in packages you do not own ra
 
 - The prod-parity test needs a live container runtime. Verify before trusting a green build:
   `podman info` (or `docker info`). A skipped `ProductionProfileIntegrationTest` means NOT tested, never "passed".
-- Rootless Podman is the local runtime. The socket path comes from `DOCKER_HOST`
-  (`unix:///run/user/<uid>/podman/podman.sock`) and `TESTCONTAINERS_RYUK_DISABLED=true`; if either is
-  missing, set them inline for the command instead of failing.
+- Rootless Podman is the local runtime. `~/.testcontainers.properties` supplies
+  `docker.host=unix:///run/user/<uid>/podman/podman.sock` and `ryuk.disabled=true`, so plain
+  `./gradlew test` finds it. If the prod test reports as skipped, check that file and the user socket
+  first — never the test.
 - You may clean leftover containers after a killed run with `podman ps -a` and `podman rm -f`.
 - Do not install packages, do not use `sudo`, do not edit `/etc`.
+- Shell commands start in the project root and only bare commands are allowed: never prefix a
+  command with `cd`, `export`, `echo`, or chain with `&&` / `;`. A compound command is denied as a
+  whole. `~/.testcontainers.properties` supplies `docker.host` and `ryuk.disabled`, so
+  `./gradlew test` needs no environment variables.
 
 ## Tests you own and must maintain
 
