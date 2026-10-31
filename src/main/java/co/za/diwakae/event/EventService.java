@@ -268,7 +268,10 @@ public class EventService {
 
                     event.getImages().remove(image);
                     eventImageRepository.delete(image);
+                    // Flush first: the row must leave the unique (event_id, position) index before
+                    // the remaining rows can move down into its slot.
                     eventImageRepository.flush();
+                    renumberImages(event);
                     return image.getObjectKey();
                 }),
                 "deleteImage transaction returned no result");
@@ -276,6 +279,50 @@ public class EventService {
         // The row delete has committed; files are removed afterwards, best-effort. A failure here
         // must not roll the transaction back or fail the request (the row is already gone).
         deleteImageFilesBestEffort(objectKey);
+    }
+
+    /**
+     * Replaces the event's image order with {@code imageIds}.
+     *
+     * <p>The list must name every image of this event exactly once; empty, duplicate, short, long or
+     * foreign lists are rejected with 400. Position {@code 1} becomes the event's cover image.
+     * Another account's event is a 404.</p>
+     */
+    @Transactional
+    public EventResponse reorderImages(Long eventId, Long userId, List<Long> imageIds) {
+        Event event = eventRepository.findWithImagesById(eventId)
+                .orElseThrow(EventNotFoundException::new);
+        requireOwnerOrHide(event, userId);
+        List<EventImage> images = imagesByPosition(event);
+        List<Long> requestedOrder = validateImageOrder(imageIds, images);
+
+        if (requestedOrder.equals(images.stream().map(EventImage::getId).toList())) {
+            return toResponse(event, venueSummaries(List.of(event)));
+        }
+
+        Map<Long, EventImage> byId = images.stream()
+                .collect(Collectors.toMap(EventImage::getId, Function.identity()));
+
+        // A reorder on a full event is a permutation with no free position: any single-row move
+        // would transiently duplicate an (event_id, position) value, and the CHECK rejects the
+        // usual high-offset trick because positions must stay in 1..3. Free every slot by deleting
+        // the rows, then re-insert them with their original ids in the requested order.
+        eventImageRepository.deleteAllByEventId(eventId);
+        for (int index = 0; index < requestedOrder.size(); index++) {
+            EventImage image = byId.get(requestedOrder.get(index));
+            eventImageRepository.insertWithId(
+                    image.getId(),
+                    eventId,
+                    image.getObjectKey(),
+                    (short) (index + 1),
+                    image.getWidth(),
+                    image.getHeight(),
+                    image.getCreatedAt());
+        }
+
+        Event reordered = eventRepository.findWithCityById(eventId)
+                .orElseThrow(EventNotFoundException::new);
+        return toResponse(reordered, venueSummaries(List.of(reordered)));
     }
 
     @Transactional(readOnly = true)
@@ -347,6 +394,54 @@ public class EventService {
             }
         }
         throw new InvalidEventException(IMAGE_LIMIT_MESSAGE);
+    }
+
+    /**
+     * Compacts the remaining images back onto positions 1..N in their existing order. The caller
+     * has already flushed the delete, so the lowest free slot is available; walking upwards means
+     * each move targets a slot the previous move vacated.
+     */
+    private void renumberImages(Event event) {
+        List<EventImage> remaining = imagesByPosition(event);
+        short position = 1;
+        for (EventImage image : remaining) {
+            if (image.getPosition() != position) {
+                image.setPosition(position);
+                eventImageRepository.saveAndFlush(image);
+            }
+            position++;
+        }
+    }
+
+    private static List<EventImage> imagesByPosition(Event event) {
+        return event.getImages().stream()
+                .sorted(Comparator.comparingInt(EventImage::getPosition))
+                .toList();
+    }
+
+    private static List<Long> validateImageOrder(List<Long> imageIds, List<EventImage> images) {
+        if (imageIds == null || imageIds.isEmpty()) {
+            throw new InvalidEventImageOrderException("imageIds: must not be empty");
+        }
+        if (imageIds.stream().anyMatch(Objects::isNull)) {
+            throw new InvalidEventImageOrderException("imageIds: must not contain null");
+        }
+        if (new HashSet<>(imageIds).size() != imageIds.size()) {
+            throw new InvalidEventImageOrderException("imageIds: must not contain duplicates");
+        }
+        if (imageIds.size() != images.size()) {
+            throw new InvalidEventImageOrderException(
+                    "imageIds: must list exactly " + images.size() + " image(s)");
+        }
+
+        Set<Long> ownedIds = images.stream()
+                .map(EventImage::getId)
+                .collect(Collectors.toSet());
+        if (!ownedIds.equals(Set.copyOf(imageIds))) {
+            throw new InvalidEventImageOrderException(
+                    "imageIds: must list only this event's images");
+        }
+        return List.copyOf(imageIds);
     }
 
     private Pageable pageable(int page, int size) {

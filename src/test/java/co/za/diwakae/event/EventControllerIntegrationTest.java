@@ -53,6 +53,7 @@ import java.util.Comparator;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
@@ -81,6 +82,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -181,6 +183,12 @@ class EventControllerIntegrationTest {
             fieldWithPath("variants[].url").description("Relative URL of the JPEG variant under the public media base"),
             fieldWithPath("variants[].width").description("Actual width of this variant in pixels"),
             fieldWithPath("variants[].height").description("Actual height of this variant in pixels")
+    };
+
+    private static final FieldDescriptor[] EVENT_IMAGE_ORDER_REQUEST = new FieldDescriptor[] {
+            fieldWithPath("imageIds").description(
+                    "Complete set of this event's image ids in the desired display order; "
+                            + "the first id becomes position 1, the event's cover image")
     };
 
     private static final ParameterDescriptor[] FEED_QUERY_PARAMETERS = new ParameterDescriptor[] {
@@ -367,6 +375,17 @@ class EventControllerIntegrationTest {
                     .build());
         }
         return event;
+    }
+
+    private EventImage storedImage(Event event, short position) {
+        return eventImageRepository.save(EventImage.builder()
+                .event(event)
+                .objectKey("events/" + event.getId() + "/" + UUID.randomUUID())
+                .position(position)
+                .width(1000)
+                .height(500)
+                .createdAt(Instant.now())
+                .build());
     }
 
     private static void clearMediaRoot() {
@@ -981,6 +1000,175 @@ class EventControllerIntegrationTest {
                 .andExpect(status().isForbidden());
 
         assertThat(eventImageRepository.count()).isEqualTo(1);
+    }
+
+    @Test
+    void deleteImage_fromTheMiddleRenumbersTheRemainingImagesTo1ToN() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        EventImage first = storedImage(saved, (short) 1);
+        EventImage second = storedImage(saved, (short) 2);
+        EventImage third = storedImage(saved, (short) 3);
+
+        mockMvc.perform(delete("/api/events/{eventId}/images/{imageId}", saved.getId(), second.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isNoContent());
+
+        List<EventImage> remaining = eventImageRepository.findAll().stream()
+                .sorted(Comparator.comparingInt(EventImage::getPosition))
+                .toList();
+        assertThat(remaining).extracting(EventImage::getId)
+                .containsExactly(first.getId(), third.getId());
+        assertThat(remaining).extracting(EventImage::getPosition)
+                .containsExactly((short) 1, (short) 2);
+    }
+
+    @Test
+    void deleteImage_ofPositionOnePromotesTheNextImageToPositionOne() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        EventImage first = storedImage(saved, (short) 1);
+        EventImage second = storedImage(saved, (short) 2);
+        EventImage third = storedImage(saved, (short) 3);
+
+        mockMvc.perform(delete("/api/events/{eventId}/images/{imageId}", saved.getId(), first.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken)))
+                .andExpect(status().isNoContent());
+
+        List<EventImage> remaining = eventImageRepository.findAll().stream()
+                .sorted(Comparator.comparingInt(EventImage::getPosition))
+                .toList();
+        assertThat(remaining).extracting(EventImage::getId)
+                .containsExactly(second.getId(), third.getId());
+        assertThat(remaining).extracting(EventImage::getPosition)
+                .containsExactly((short) 1, (short) 2);
+    }
+
+    @Test
+    void reorderImages_appliesTheExactOrderAndReturnsIt() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        EventImage first = storedImage(saved, (short) 1);
+        EventImage second = storedImage(saved, (short) 2);
+        EventImage third = storedImage(saved, (short) 3);
+
+        mockMvc.perform(put("/api/events/{eventId}/images/order", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + third.getId() + "," + first.getId() + ","
+                                + second.getId() + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.images.length()").value(3))
+                .andExpect(jsonPath("$.images[0].id").value(third.getId()))
+                .andExpect(jsonPath("$.images[0].position").value(1))
+                .andExpect(jsonPath("$.images[1].id").value(first.getId()))
+                .andExpect(jsonPath("$.images[1].position").value(2))
+                .andExpect(jsonPath("$.images[2].id").value(second.getId()))
+                .andExpect(jsonPath("$.images[2].position").value(3))
+                .andDo(document("events-image-reorder",
+                        pathParameters(parameterWithName("eventId")
+                                .description("Identifier of the event that owns the images")),
+                        requestFields(EVENT_IMAGE_ORDER_REQUEST),
+                        responseFields(EVENT_RESPONSE_FIELDS)));
+    }
+
+    @Test
+    void reorderImages_allowsANoOpOrder() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        EventImage first = storedImage(saved, (short) 1);
+        EventImage second = storedImage(saved, (short) 2);
+        EventImage third = storedImage(saved, (short) 3);
+
+        mockMvc.perform(put("/api/events/{eventId}/images/order", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + first.getId() + "," + second.getId() + ","
+                                + third.getId() + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.images[0].id").value(first.getId()))
+                .andExpect(jsonPath("$.images[0].position").value(1))
+                .andExpect(jsonPath("$.images[1].id").value(second.getId()))
+                .andExpect(jsonPath("$.images[2].id").value(third.getId()));
+
+        assertThat(eventImageRepository.count()).isEqualTo(3);
+    }
+
+    @Test
+    void reorderImages_rejectsDuplicates() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        EventImage first = storedImage(saved, (short) 1);
+        EventImage second = storedImage(saved, (short) 2);
+        storedImage(saved, (short) 3);
+
+        mockMvc.perform(put("/api/events/{eventId}/images/order", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + first.getId() + "," + first.getId() + ","
+                                + second.getId() + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("duplicates")))
+                .andDo(document("events-image-reorder-invalid",
+                        pathParameters(parameterWithName("eventId")
+                                .description("Identifier of the event that owns the images")),
+                        responseFields(ERROR_RESPONSE)));
+    }
+
+    @Test
+    void reorderImages_rejectsTheWrongCount() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        EventImage first = storedImage(saved, (short) 1);
+        storedImage(saved, (short) 2);
+        storedImage(saved, (short) 3);
+
+        mockMvc.perform(put("/api/events/{eventId}/images/order", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + first.getId() + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("exactly")));
+    }
+
+    @Test
+    void reorderImages_rejectsAnIdThatIsNotOneOfThisEventsPhotos() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        EventImage first = storedImage(saved, (short) 1);
+        EventImage second = storedImage(saved, (short) 2);
+        storedImage(saved, (short) 3);
+
+        mockMvc.perform(put("/api/events/{eventId}/images/order", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + first.getId() + "," + second.getId() + ",999999]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("this event")));
+    }
+
+    @Test
+    void reorderImages_rejectsAnEmptyList() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        storedImage(saved, (short) 1);
+
+        mockMvc.perform(put("/api/events/{eventId}/images/order", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("empty")));
+    }
+
+    @Test
+    void reorderImages_returns404ForAnotherAccountsEvent() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Image Event", at(1)), amapiano));
+        EventImage first = storedImage(saved, (short) 1);
+        EventImage second = storedImage(saved, (short) 2);
+        EventImage third = storedImage(saved, (short) 3);
+
+        mockMvc.perform(put("/api/events/{eventId}/images/order", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(otherVenueToken()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageIds\":[" + second.getId() + "," + first.getId() + ","
+                                + third.getId() + "]}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404));
+
+        assertThat(eventImageRepository.findAll()).hasSize(3);
     }
 
     @Test

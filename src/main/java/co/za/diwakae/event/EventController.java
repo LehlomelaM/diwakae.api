@@ -2,6 +2,7 @@ package co.za.diwakae.event;
 
 import co.za.diwakae.auth.AuthenticatedUser;
 import co.za.diwakae.event.dto.EventFiltersResponse;
+import co.za.diwakae.event.dto.EventImageOrderRequest;
 import co.za.diwakae.event.dto.EventImageResponse;
 import co.za.diwakae.event.dto.EventPatchRequest;
 import co.za.diwakae.event.dto.EventRequest;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -98,6 +100,16 @@ public class EventController {
             @RequestPart("file") MultipartFile file,
             @AuthenticationPrincipal AuthenticatedUser venue) {
         return ResponseEntity.ok(eventService.addImage(eventId, file, venue.id()));
+    }
+
+    @PutMapping("/{eventId}/images/order")
+    @PreAuthorize("hasRole('VENUE')")
+    public ResponseEntity<EventResponse> reorderImages(
+            @PathVariable Long eventId,
+            @Valid @RequestBody EventImageOrderRequest request,
+            @AuthenticationPrincipal AuthenticatedUser venue) {
+        return ResponseEntity.ok(
+                eventService.reorderImages(eventId, venue.id(), request.imageIds()));
     }
 
     @DeleteMapping("/{eventId}/images/{imageId}")

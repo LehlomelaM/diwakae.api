@@ -4,6 +4,7 @@ import co.za.diwakae.city.City;
 import co.za.diwakae.city.CityRepository;
 import co.za.diwakae.city.CityService;
 import co.za.diwakae.city.dto.CityResponse;
+import co.za.diwakae.common.exception.InvalidRequestException;
 import co.za.diwakae.event.dto.EventDateRangeResponse;
 import co.za.diwakae.event.dto.EventFiltersResponse;
 import co.za.diwakae.event.dto.EventGenreResponse;
@@ -805,12 +806,170 @@ class EventServiceTest {
         verify(imageStorage, never()).deleteAll(any());
     }
 
+    @Test
+    void deleteImage_fromTheMiddleRenumbersTheRemainingImagesWithoutAGap() {
+        Event event = withGenre(event());
+        EventImage first = image(event, 8L, "events/42/first", (short) 1);
+        EventImage second = image(event, 9L, "events/42/second", (short) 2);
+        EventImage third = image(event, 10L, "events/42/third", (short) 3);
+        event.getImages().addAll(List.of(first, second, third));
+        given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+
+        eventService.deleteImage(EVENT_ID, 9L, VENUE_ID);
+
+        assertThat(event.getImages()).extracting(EventImage::getPosition)
+                .containsExactly((short) 1, (short) 2);
+        assertThat(first.getPosition()).isEqualTo((short) 1);
+        assertThat(third.getPosition()).isEqualTo((short) 2);
+        verify(eventImageRepository).saveAndFlush(third);
+    }
+
+    @Test
+    void deleteImage_ofPositionOnePromotesTheNextImageToTheCover() {
+        Event event = withGenre(event());
+        EventImage first = image(event, 8L, "events/42/first", (short) 1);
+        EventImage second = image(event, 9L, "events/42/second", (short) 2);
+        EventImage third = image(event, 10L, "events/42/third", (short) 3);
+        event.getImages().addAll(List.of(first, second, third));
+        given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+
+        eventService.deleteImage(EVENT_ID, 8L, VENUE_ID);
+
+        assertThat(second.getPosition()).isEqualTo((short) 1);
+        assertThat(third.getPosition()).isEqualTo((short) 2);
+    }
+
+    @Test
+    void reorderImages_appliesTheExactRequestedOrder() {
+        Event event = withGenre(event());
+        EventImage first = image(event, 8L, "events/42/first", (short) 1);
+        EventImage second = image(event, 9L, "events/42/second", (short) 2);
+        EventImage third = image(event, 10L, "events/42/third", (short) 3);
+        event.getImages().addAll(List.of(first, second, third));
+        given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+
+        Event reordered = withGenre(event());
+        reordered.getImages().addAll(List.of(
+                image(reordered, 10L, "events/42/third", (short) 1),
+                image(reordered, 8L, "events/42/first", (short) 2),
+                image(reordered, 9L, "events/42/second", (short) 3)));
+        given(eventRepository.findWithCityById(EVENT_ID)).willReturn(Optional.of(reordered));
+        given(venueSummaryProvider.summariesFor(Set.of(VENUE_PROFILE_ID))).willReturn(Map.of());
+
+        EventResponse response =
+                eventService.reorderImages(EVENT_ID, VENUE_ID, List.of(10L, 8L, 9L));
+
+        assertThat(response.images()).extracting(EventImageResponse::id)
+                .containsExactly(10L, 8L, 9L);
+        assertThat(response.images()).extracting(EventImageResponse::position)
+                .containsExactly(1, 2, 3);
+        verify(eventImageRepository).deleteAllByEventId(EVENT_ID);
+        verify(eventImageRepository).insertWithId(
+                10L, EVENT_ID, "events/42/third", (short) 1, 1000, 500, third.getCreatedAt());
+        verify(eventImageRepository).insertWithId(
+                8L, EVENT_ID, "events/42/first", (short) 2, 1000, 500, first.getCreatedAt());
+        verify(eventImageRepository).insertWithId(
+                9L, EVENT_ID, "events/42/second", (short) 3, 1000, 500, second.getCreatedAt());
+    }
+
+    @Test
+    void reorderImages_rejectsDuplicates() {
+        Event event = withGenre(event());
+        event.getImages().addAll(List.of(
+                image(event, 8L, "events/42/first", (short) 1),
+                image(event, 9L, "events/42/second", (short) 2)));
+        given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+
+        assertThatThrownBy(() -> eventService.reorderImages(
+                EVENT_ID, VENUE_ID, List.of(8L, 8L)))
+                .isInstanceOf(InvalidEventImageOrderException.class)
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("duplicates");
+
+        verify(eventImageRepository, never()).deleteAllByEventId(any());
+    }
+
+    @Test
+    void reorderImages_rejectsTheWrongCount() {
+        Event event = withGenre(event());
+        event.getImages().addAll(List.of(
+                image(event, 8L, "events/42/first", (short) 1),
+                image(event, 9L, "events/42/second", (short) 2)));
+        given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+
+        assertThatThrownBy(() -> eventService.reorderImages(
+                EVENT_ID, VENUE_ID, List.of(8L)))
+                .isInstanceOf(InvalidEventImageOrderException.class)
+                .hasMessageContaining("exactly");
+    }
+
+    @Test
+    void reorderImages_rejectsAnIdFromAnotherEvent() {
+        Event event = withGenre(event());
+        event.getImages().addAll(List.of(
+                image(event, 8L, "events/42/first", (short) 1),
+                image(event, 9L, "events/42/second", (short) 2)));
+        given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+
+        assertThatThrownBy(() -> eventService.reorderImages(
+                EVENT_ID, VENUE_ID, List.of(8L, 99L)))
+                .isInstanceOf(InvalidEventImageOrderException.class)
+                .hasMessageContaining("this event");
+    }
+
+    @Test
+    void reorderImages_rejectsAnEmptyList() {
+        Event event = withGenre(event());
+        event.getImages().add(image(event, 8L, "events/42/first", (short) 1));
+        given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+
+        assertThatThrownBy(() -> eventService.reorderImages(
+                EVENT_ID, VENUE_ID, List.of()))
+                .isInstanceOf(InvalidEventImageOrderException.class)
+                .hasMessageContaining("empty");
+    }
+
+    @Test
+    void reorderImages_throws404ForAnotherAccountsEvent() {
+        Event event = withGenre(event());
+        event.getImages().add(image(event, 8L, "events/42/first", (short) 1));
+        given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+        given(venueSummaryProvider.isOwnedBy(VENUE_PROFILE_ID, OTHER_ACCOUNT_ID)).willReturn(false);
+
+        assertThatThrownBy(() -> eventService.reorderImages(
+                EVENT_ID, OTHER_ACCOUNT_ID, List.of(8L)))
+                .isInstanceOf(EventNotFoundException.class);
+
+        verify(eventImageRepository, never()).deleteAllByEventId(any());
+    }
+
+    @Test
+    void reorderImages_allowsANoOpOrder() {
+        Event event = withGenre(event());
+        event.getImages().addAll(List.of(
+                image(event, 8L, "events/42/first", (short) 1),
+                image(event, 9L, "events/42/second", (short) 2)));
+        given(eventRepository.findWithImagesById(EVENT_ID)).willReturn(Optional.of(event));
+        given(venueSummaryProvider.summariesFor(Set.of(VENUE_PROFILE_ID))).willReturn(Map.of());
+
+        EventResponse response =
+                eventService.reorderImages(EVENT_ID, VENUE_ID, List.of(8L, 9L));
+
+        assertThat(response.images()).extracting(EventImageResponse::id)
+                .containsExactly(8L, 9L);
+        verify(eventImageRepository, never()).deleteAllByEventId(any());
+    }
+
     private static EventImage image(Event event, Long id, String objectKey) {
+        return image(event, id, objectKey, (short) 1);
+    }
+
+    private static EventImage image(Event event, Long id, String objectKey, short position) {
         return EventImage.builder()
                 .id(id)
                 .event(event)
                 .objectKey(objectKey)
-                .position((short) 1)
+                .position(position)
                 .width(1000)
                 .height(500)
                 .createdAt(Instant.now())
