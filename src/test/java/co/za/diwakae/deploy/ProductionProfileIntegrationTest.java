@@ -6,6 +6,7 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.mail.health.MailHealthIndicator;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.http.HttpHeaders;
@@ -273,6 +274,16 @@ class ProductionProfileIntegrationTest {
         mockMvc.perform(get("/actuator/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
+    void mailHealthIndicator_isNotRegisteredInProd() {
+        assertThat(context.getBeanNamesForType(MailHealthIndicator.class))
+                .as("mail must not gate the public liveness probe: the mail indicator opens an SMTP "
+                        + "connection on every /actuator/health call, and a relay outage must not "
+                        + "report the site DOWN (management.health.mail.enabled=false in "
+                        + "application-prod.properties)")
+                .isEmpty();
     }
 
     @Test

@@ -64,7 +64,7 @@ recommended for comfort. App and database share the box.
 | Venue profiles and images: an account may own several venue profiles, up to 3 images each | `db/migration/V5__venue_profiles.sql`, `V9__venue_profile_multi.sql`, `V10__events_require_venue_profile.sql` | V5 backfills a profile per existing `VENUE` user using `name` (email local-part when null); address fields and `venue_type` are placeholders (`''`, `'OTHER'`) until the venue edits them. V9 drops `venue_profiles_user_id_key` (the old one-profile-per-account rule) and adds the nullable, indexed `events.venue_profile_id`. V10 makes that column NOT NULL and drops `events.venue_id` with its `events_venue_id_fkey`; events now belong to a venue page only. `venue_profiles`/`venue_images` are owned by `diwakae-venue` |
 | JWT secret is a committed placeholder | `application.properties:51-52` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out |
 | CORS defaults to `http://localhost:5173`; dev-only | `application.properties:59` | Prod is same-origin (nginx serves the frontend and proxies `/api` on one host), so no cross-origin request occurs and `CORS_ALLOWED_ORIGINS` is not required |
-| Actuator health endpoint | `build.gradle`, `application.properties:5-6`, `SecurityConfig.java:51` | `GET /actuator/health` is the only public non-`/api` **API** route: nginx proxies that exact path and 404s the rest of `/actuator`; it returns only `{"status":"UP"}` (`show-details` defaults to `never`). `/media/**` is the other public path, but it is not an API endpoint: it is static event media served directly by nginx (and by the app in dev) |
+| Actuator health endpoint | `build.gradle`, `application.properties:5-6`, `SecurityConfig.java:51` | `GET /actuator/health` is the only public non-`/api` **API** route: nginx proxies that exact path and 404s the rest of `/actuator`; it returns only `{"status":"UP"}` (`show-details` defaults to `never`). The mail health indicator is disabled (`management.health.mail.enabled=false`, `application-prod.properties:40-44`) because it opens a real SMTP connection on every probe: a relay outage must not turn this liveness route DOWN. `/media/**` is the other public path, but it is not an API endpoint: it is static event media served directly by nginx (and by the app in dev) |
 | CI: GitHub Actions build + docs; no Dockerfile | `.github/workflows/ci.yml` | Pushes/PRs to `master` run `./gradlew clean check asciidoctor`, including `verifyBootJar` and the Testcontainers prod-parity test; the artifact is still shipped manually (Phase 8) |
 | Stateless JWT auth, CSRF disabled | `config/SecurityConfig.java:29-31` | Horizontal scaling is easy later; `anyRequest().authenticated()` means any new public endpoint (e.g. `/actuator/health` or `GET /media/**`) must be explicitly permitted |
 
@@ -847,6 +847,28 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
   services (AWS Cape Town, Azure South Africa, GCP Johannesburg) are the growth path.
 - **Observability**: actuator health + external uptime monitoring + journald is the minimum viable
   set; add metrics later if needed.
+
+### Local prod-parity runs need a container runtime
+
+`ProductionProfileIntegrationTest` starts a `postgres:18` container through Testcontainers, so it
+needs a running container runtime. Rootless Podman is what this machine uses; the socket is not
+discovered on its own, so pass it inline:
+
+```bash
+DOCKER_HOST=unix:///run/user/$(id -u)/podman/podman.sock TESTCONTAINERS_RYUK_DISABLED=true \
+  ./gradlew test --tests '*ProductionProfileIntegrationTest*'
+```
+
+- Without a runtime the test is **skipped, not passed**: a skipped run means the prod path was not
+  tested. Check `build/test-results/test/TEST-co.za.diwakae.deploy.ProductionProfileIntegrationTest.xml`
+  for `skipped="1"`. CI runs `docker info` before the build so a skip cannot masquerade as a pass there.
+- `systemctl --user is-active podman.socket` must report `active`. Podman is socket-activated, so it
+  idles at zero memory until the test connects; no daemon has to be kept running.
+- `TESTCONTAINERS_RYUK_DISABLED=true` stops Testcontainers from launching its Ryuk reaper container,
+  which does not work under rootless Podman without extra socket mounts. Clean up after a killed run
+  with `podman ps -a` and `podman rm -f <id>`.
+- `ProdMailHealthPropertiesTest` is the mail-health guard that runs with no runtime at all, so a
+  plain workstation still catches a re-enabled mail probe in `application-prod.properties`.
 
 ## 8. References
 

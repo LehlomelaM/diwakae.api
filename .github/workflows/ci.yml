@@ -24,6 +24,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       # GitHub-hosted runners provide Docker, so the Testcontainers prod-parity test runs here.
+      # The runtime check below exists so a skipped prod-parity test cannot masquerade as a pass:
+      # Testcontainers skips `ProductionProfileIntegrationTest` without a container runtime, and a
+      # skipped test reports green.
+      - name: Require the container runtime (a skipped prod-parity test must not pass as green)
+        run: docker info
+
       # `check` includes tests and the verifyBootJar packaging guard; `asciidoctor` builds the
       # REST Docs contract from the generated snippets.
       - name: Build, test and generate docs
