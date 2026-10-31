@@ -284,6 +284,10 @@ is rejected with `404` (`Venue not found`).
 
 include::{snippets}/events-create-foreign-venue/http-response.adoc[]
 
+Omitting `venueId` is a `400`:
+
+include::{snippets}/events-create-missing-venue/http-response.adoc[]
+
 `eventDate` must not be in the past: a value before the current instant is rejected with `400`
 (`eventDate must be in the future`). It is normalized to the SAST `+02:00` offset on storage and in
 the response (for example `"2026-10-01T17:00:00Z"` is returned as `"2026-10-01T19:00:00+02:00"`).
@@ -641,6 +645,10 @@ include::{snippets}/venue-create/response-fields.adoc[]
 
 The response never contains the account id, email or password hash.
 
+A missing `venueName` is rejected with `400`:
+
+include::{snippets}/venue-create-missing-name/http-response.adoc[]
+
 === List my venue pages
 
 `GET /api/venues` returns only the authenticated account's own venue pages, as a JSON array.
@@ -667,6 +675,10 @@ Success response (`200`):
 include::{snippets}/venue-public-get/http-response.adoc[]
 
 include::{snippets}/venue-public-get/response-fields.adoc[]
+
+An unknown page id is a `404` (`Venue profile not found`):
+
+include::{snippets}/venue-public-get-not-found/http-response.adoc[]
 
 === Update a venue page
 
@@ -701,6 +713,10 @@ Response fields:
 
 include::{snippets}/venue-profile-patch/response-fields.adoc[]
 
+Another account's page, or an unknown id, is a `404`:
+
+include::{snippets}/venue-patch-not-found/http-response.adoc[]
+
 === Upload a venue page image
 
 `POST /api/venues/{venueId}/images` consumes `multipart/form-data` with a single part named `file`.
@@ -733,7 +749,9 @@ include::{snippets}/venue-image-limit/http-response.adoc[]
 
 Another account's page, or an unknown page, is a `404`. A missing or empty part, undecodable bytes,
 an oversized image, or a non-JPEG/PNG format follows the same `400`/`413`/`415` rules as event
-images.
+images. A rejected declared type is a `415`:
+
+include::{snippets}/venue-image-rejected/http-response.adoc[]
 
 === Delete a venue page image
 
