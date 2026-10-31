@@ -7,50 +7,50 @@ import co.za.diwakae.auth.dto.MessageResponse;
 import co.za.diwakae.auth.dto.RegisterRequest;
 import co.za.diwakae.auth.dto.ResendVerificationRequest;
 import co.za.diwakae.auth.dto.VerifyRequest;
-import co.za.diwakae.common.ErrorMessages;
-import co.za.diwakae.common.exception.ConflictException;
-import co.za.diwakae.common.exception.EmailNotVerifiedException;
 import co.za.diwakae.common.exception.InvalidRequestException;
 import co.za.diwakae.mail.MailService;
 import co.za.diwakae.user.User;
-import co.za.diwakae.user.UserRepository;
+import co.za.diwakae.user.UserAccountService;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Instant;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 
+/**
+ * The auth application service: it sequences account lookup/creation, credential checking, token
+ * issuance and verification mail, and returns response records.
+ *
+ * <p>Credential policy lives in {@link CredentialsVerifier}, verification-token storage in
+ * {@link VerificationTokenService}, JWT signing in {@link JwtService}, and account persistence in
+ * {@link UserAccountService}. This class only orchestrates those collaborators.</p>
+ */
 @Service
 public class AuthService {
-
-    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
 
     private static final String CHECK_EMAIL_MESSAGE = "Check your email to verify your account";
     private static final String INVALID_VERIFICATION_TOKEN_MESSAGE = "Invalid or expired verification token";
 
-    private final UserRepository userRepository;
+    private final UserAccountService accountService;
+    private final CredentialsVerifier credentialsVerifier;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final VerificationTokenService verificationTokenService;
     private final MailService mailService;
     private final String webBaseUrl;
 
-    public AuthService(UserRepository userRepository,
+    public AuthService(UserAccountService accountService,
+                       CredentialsVerifier credentialsVerifier,
                        PasswordEncoder passwordEncoder,
                        JwtService jwtService,
                        VerificationTokenService verificationTokenService,
                        MailService mailService,
                        @Value("${app.web.base-url}") String webBaseUrl) {
-        this.userRepository = Objects.requireNonNull(userRepository, "userRepository");
+        this.accountService = Objects.requireNonNull(accountService, "accountService");
+        this.credentialsVerifier = Objects.requireNonNull(credentialsVerifier, "credentialsVerifier");
         this.passwordEncoder = Objects.requireNonNull(passwordEncoder, "passwordEncoder");
         this.jwtService = Objects.requireNonNull(jwtService, "jwtService");
         this.verificationTokenService = Objects.requireNonNull(verificationTokenService, "verificationTokenService");
@@ -65,9 +65,8 @@ public class AuthService {
      */
     @Transactional
     public MessageResponse register(RegisterRequest request) {
-        String email = normalizeEmail(request.email());
-        rejectDuplicateEmail(email);
-        User savedUser = saveNewUser(email, request);
+        String passwordHash = passwordEncoder.encode(request.password());
+        User savedUser = accountService.register(request.email(), request.name(), passwordHash, request.role());
         sendVerificationEmail(savedUser);
         return new MessageResponse(CHECK_EMAIL_MESSAGE);
     }
@@ -81,11 +80,10 @@ public class AuthService {
     public AuthResponse verify(VerifyRequest request) {
         EmailVerificationToken token = verificationTokenService.consume(request.token())
                 .orElseThrow(AuthService::invalidVerificationToken);
-        User user = userRepository.findById(token.getUserId())
+        User user = accountService.findById(token.getUserId())
                 .orElseThrow(AuthService::invalidVerificationToken);
 
-        user.markVerified(Instant.now());
-        userRepository.save(user);
+        accountService.markVerified(user);
         verificationTokenService.invalidateOutstanding(user.getId());
 
         return new AuthResponse(jwtService.generateToken(user));
@@ -98,56 +96,17 @@ public class AuthService {
      */
     @Transactional
     public MessageResponse resend(ResendVerificationRequest request) {
-        String email = normalizeEmail(request.email());
-        Optional<User> maybeUser = userRepository.findByEmail(email);
+        Optional<User> maybeUser = accountService.findByEmail(request.email());
         if (maybeUser.isPresent() && !maybeUser.get().isVerified()) {
             sendVerificationEmail(maybeUser.get());
         }
         return new MessageResponse(CHECK_EMAIL_MESSAGE);
     }
 
-    /**
-     * Wrong email or password is 401. A correct password on an unverified account is 403 with a
-     * distinct message: the caller already proved they own the password, so the account state can
-     * be revealed safely.
-     */
+    /** Wrong email or password is 401; a correct password on an unverified account is 403. */
     public AuthResponse login(LoginRequest request) {
-        String email = normalizeEmail(request.email());
-        User user = userRepository.findByEmail(email)
-                .orElseThrow(() -> failedLogin(email));
-
-        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
-            throw failedLogin(email);
-        }
-        if (!user.isVerified()) {
-            throw new EmailNotVerifiedException();
-        }
-
+        User user = credentialsVerifier.verify(request.email(), request.password());
         return new AuthResponse(jwtService.generateToken(user));
-    }
-
-    private void rejectDuplicateEmail(String email) {
-        if (userRepository.existsByEmail(email)) {
-            log.warn("Registration attempt for already-registered email {}", email);
-            throw new ConflictException(ErrorMessages.EMAIL_ALREADY_REGISTERED);
-        }
-    }
-
-    private User saveNewUser(String email, RegisterRequest request) {
-        User user = User.builder()
-                .email(email)
-                .name(request.name())
-                .passwordHash(passwordEncoder.encode(request.password()))
-                .role(request.role())
-                .createdAt(Instant.now())
-                .build();
-        try {
-            return userRepository.save(user);
-        } catch (DataIntegrityViolationException e) {
-            // Lost a race between the existsByEmail check and the insert: the unique index rejected it.
-            log.warn("Registration attempt for email {} lost a race; unique constraint rejected it", email);
-            throw new ConflictException(ErrorMessages.EMAIL_ALREADY_REGISTERED, e);
-        }
     }
 
     private void sendVerificationEmail(User user) {
@@ -159,20 +118,11 @@ public class AuthService {
         return webBaseUrl + "/verify-email?token=" + rawToken;
     }
 
-    private static BadCredentialsException failedLogin(String email) {
-        log.warn("Failed login attempt for email {}", email);
-        return new BadCredentialsException(ErrorMessages.INVALID_EMAIL_OR_PASSWORD);
-    }
-
     private static InvalidRequestException invalidVerificationToken() {
         return new InvalidRequestException(INVALID_VERIFICATION_TOKEN_MESSAGE);
     }
 
     private static String stripTrailingSlash(String url) {
         return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
-    }
-
-    private static String normalizeEmail(String email) {
-        return Objects.requireNonNull(email, "email").trim().toLowerCase(Locale.ROOT);
     }
 }

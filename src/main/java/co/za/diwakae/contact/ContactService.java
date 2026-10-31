@@ -5,25 +5,25 @@ import co.za.diwakae.common.exception.RateLimitExceededException;
 import co.za.diwakae.contact.dto.ContactRequest;
 import co.za.diwakae.contact.dto.ContactResponse;
 import co.za.diwakae.mail.MailService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Instant;
+import java.util.Objects;
 
 /**
  * Owns the contact-form rules: abuse limiting, category parsing, persistence and the optional
  * site-inbox notification. The controller only binds and delegates.
  *
- * <p>Notification failure is never allowed to fail the request: the row is already committed and
- * the visitor receives the same {@code 201}. {@link MailService} sends asynchronously and swallows
- * mail-relay failures itself, but a failure before hand-off is caught here as a final guard.</p>
+ * <p>The notification is handed to {@link MailService} only after the transaction commits, so the
+ * inbox is never told about a row that was rolled back. Mail failures are logged by the mail
+ * feature and reported through {@link co.za.diwakae.mail.DeliveryOutcome}; they never change the
+ * visitor's {@code 201}.</p>
  */
 @Service
 public class ContactService {
-
-    private static final Logger log = LoggerFactory.getLogger(ContactService.class);
 
     private static final String ACKNOWLEDGEMENT =
             "Thank you. Your message has been received.";
@@ -35,9 +35,10 @@ public class ContactService {
     public ContactService(ContactMessageRepository contactMessageRepository,
                           MailService mailService,
                           ContactRateLimiter rateLimiter) {
-        this.contactMessageRepository = contactMessageRepository;
-        this.mailService = mailService;
-        this.rateLimiter = rateLimiter;
+        this.contactMessageRepository =
+                Objects.requireNonNull(contactMessageRepository, "contactMessageRepository");
+        this.mailService = Objects.requireNonNull(mailService, "mailService");
+        this.rateLimiter = Objects.requireNonNull(rateLimiter, "rateLimiter");
     }
 
     /**
@@ -58,7 +59,7 @@ public class ContactService {
                 null,
                 Instant.now()));
 
-        notifySiteInbox(saved);
+        notifyAfterCommit(saved);
 
         return new ContactResponse(ACKNOWLEDGEMENT);
     }
@@ -78,21 +79,33 @@ public class ContactService {
         try {
             return ContactCategory.parse(value);
         } catch (IllegalArgumentException ex) {
-            throw new InvalidRequestException(ex.getMessage(), ex);
+            throw new InvalidRequestException(
+                    "category: must be one of " + ContactCategory.allowedValues(), ex);
         }
     }
 
-    private void notifySiteInbox(ContactMessage message) {
-        try {
-            mailService.sendSiteNotification(
-                    "New contact message: " + message.getCategory().name(),
-                    notificationBody(message));
-        } catch (RuntimeException ex) {
-            // The submission is already stored. A notification is a convenience, not a condition
-            // of success, so a mail failure must not turn the visitor's 201 into a 500.
-            log.error("Contact message {} was stored but the site notification failed",
-                    message.getId(), ex);
+    /**
+     * Defers the hand-off until the row is committed. When there is no transaction synchronization
+     * (for example a direct unit-test call) the notification is sent immediately.
+     */
+    private void notifyAfterCommit(ContactMessage message) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            notifySiteInbox(message);
+            return;
         }
+        TransactionSynchronizationManager.registerSynchronization(
+                new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        notifySiteInbox(message);
+                    }
+                });
+    }
+
+    private void notifySiteInbox(ContactMessage message) {
+        mailService.sendSiteNotification(
+                "New contact message: " + message.getCategory().name(),
+                notificationBody(message));
     }
 
     private static String notificationBody(ContactMessage message) {

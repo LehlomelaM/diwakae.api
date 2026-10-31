@@ -16,7 +16,7 @@ class CorsConfigurationTest {
 
     private static CorsConfiguration configFor(List<String> allowedOrigins, List<String> allowedOriginPatterns) {
         UrlBasedCorsConfigurationSource source =
-                SecurityConfig.buildCorsConfigurationSource(allowedOrigins, allowedOriginPatterns);
+                CorsConfig.buildCorsConfigurationSource(allowedOrigins, allowedOriginPatterns);
         return source.getCorsConfigurations().get("/**");
     }
 

@@ -37,4 +37,16 @@ class ContactRateLimiterTest {
 
         assertThat(limiter.tryAcquire(null)).isFalse();
     }
+
+    @Test
+    void tryAcquire_keepsTheTrackedKeyCountAtOrBelowTheCap() {
+        ContactRateLimiter limiter = new ContactRateLimiter(1, 3600);
+
+        for (int attempt = 0; attempt <= ContactRateLimiter.MAX_TRACKED_KEYS; attempt++) {
+            limiter.tryAcquire("198.51.100." + attempt);
+        }
+
+        assertThat(limiter.trackedKeys())
+                .isLessThanOrEqualTo(ContactRateLimiter.MAX_TRACKED_KEYS);
+    }
 }

@@ -7,6 +7,7 @@ import co.za.diwakae.event.EventRepository;
 import co.za.diwakae.mail.MailService;
 import co.za.diwakae.user.Role;
 import co.za.diwakae.user.User;
+import co.za.diwakae.user.UserAccountService;
 import co.za.diwakae.user.UserRepository;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -88,6 +89,9 @@ class AuthControllerIntegrationTest {
     private PasswordEncoder passwordEncoder;
 
     @Autowired
+    private UserAccountService accountService;
+
+    @Autowired
     private JwtService jwtService;
 
     @MockitoBean
@@ -138,8 +142,6 @@ class AuthControllerIntegrationTest {
         String token = JsonPath.read(body, "$.token");
 
         User saved = userRepository.findByEmail(EMAIL).orElseThrow();
-        assertThat(jwtService.extractEmail(token)).isEqualTo(EMAIL);
-        assertThat(jwtService.extractRole(token)).isEqualTo(Role.VENUE.name());
         assertThat(jwtService.parse(token))
                 .contains(new AuthenticatedUser(saved.getId(), EMAIL, Role.VENUE));
     }
@@ -211,7 +213,9 @@ class AuthControllerIntegrationTest {
         assertThat(registered.getName()).isEqualTo("New User");
         assertThat(registered.isVerified()).isFalse();
         assertThat(registered.getVerifiedAt()).isNull();
-        assertThat(passwordEncoder.matches("Secret123!", registered.getPasswordHash())).isTrue();
+        // The account seam compares through BCrypt, so a match proves the raw password was hashed
+        // on the way in, without reading the stored hash out of the entity.
+        assertThat(accountService.authenticate("new@example.com", "Secret123!")).isPresent();
 
         String rawToken = captureSingleVerificationToken("new@example.com");
         EmailVerificationToken stored = tokenRepository.findByTokenHash(sha256Hex(rawToken)).orElseThrow();
@@ -408,10 +412,10 @@ class AuthControllerIntegrationTest {
                 .getContentAsString();
 
         String jwt = JsonPath.read(body, "$.token");
-        assertThat(jwtService.extractEmail(jwt)).isEqualTo("verify@example.com");
-        assertThat(jwtService.extractRole(jwt)).isEqualTo(Role.USER.name());
 
         User user = userRepository.findByEmail("verify@example.com").orElseThrow();
+        assertThat(jwtService.parse(jwt))
+                .contains(new AuthenticatedUser(user.getId(), "verify@example.com", Role.USER));
         assertThat(user.isVerified()).isTrue();
         assertThat(user.getVerifiedAt()).isNotNull();
 

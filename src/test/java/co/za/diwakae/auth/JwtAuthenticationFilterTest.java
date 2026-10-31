@@ -5,6 +5,8 @@ import co.za.diwakae.user.User;
 import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.env.MockEnvironment;
@@ -51,6 +53,37 @@ class JwtAuthenticationFilterTest {
         assertThat(authentication.getAuthorities())
                 .extracting(GrantedAuthority::getAuthority)
                 .containsExactly("ROLE_VENUE");
+        assertThat(chainInvoked).isTrue();
+    }
+
+    /**
+     * RFC 6750 §2.1 defines the auth-scheme name as case-insensitive, so the scheme must not be
+     * matched with a case-sensitive prefix test.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"bearer ", "BEARER ", "BeArEr "})
+    void bearerScheme_isCaseInsensitive(String schemePrefix) throws Exception {
+        request.addHeader("Authorization", schemePrefix + token(Role.VENUE, "venue@example.com"));
+
+        filter.doFilter(request, response, chain);
+
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        assertThat(authentication).isNotNull();
+        assertThat(authentication.getPrincipal())
+                .isEqualTo(new AuthenticatedUser(7L, "venue@example.com", Role.VENUE));
+        assertThat(authentication.getAuthorities())
+                .extracting(GrantedAuthority::getAuthority)
+                .containsExactly("ROLE_VENUE");
+        assertThat(chainInvoked).isTrue();
+    }
+
+    @Test
+    void lowercaseBearerWithInvalidToken_leavesSecurityContextEmptyAndContinues() throws Exception {
+        request.addHeader("Authorization", "bearer not-a-jwt");
+
+        filter.doFilter(request, response, chain);
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
         assertThat(chainInvoked).isTrue();
     }
 

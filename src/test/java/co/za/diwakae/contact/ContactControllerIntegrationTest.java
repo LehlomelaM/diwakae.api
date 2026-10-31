@@ -1,5 +1,6 @@
 package co.za.diwakae.contact;
 
+import co.za.diwakae.mail.DeliveryOutcome;
 import co.za.diwakae.mail.MailService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,7 +25,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.document;
 import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.documentationConfiguration;
 import static org.springframework.restdocs.payload.PayloadDocumentation.fieldWithPath;
@@ -250,8 +251,8 @@ class ContactControllerIntegrationTest {
     }
 
     @Test
-    void submit_stillReturns201WhenTheSiteNotificationThrows() throws Exception {
-        doThrow(new IllegalStateException("mail relay down"))
+    void submit_stillReturns201WhenTheSiteNotificationCannotBePrepared() throws Exception {
+        doReturn(DeliveryOutcome.FAILED)
                 .when(mailService).sendSiteNotification(anyString(), anyString());
 
         mockMvc.perform(post("/api/contact")

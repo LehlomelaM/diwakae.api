@@ -11,11 +11,11 @@ Stack chosen for MVP1 (Event Board). Backend in this directory (`diwakae`), fron
 | Gradle | 9.7.1 | Run via the wrapper (`./gradlew`), no system Gradle needed. |
 | PostgreSQL driver | runtime | `runtimeOnly` driver used by the live production profile (server: PostgreSQL 18.6). |
 | H2 | runtime | Dev in-memory database. |
-| Flyway | 12.4.0 via `spring-boot-starter-flyway` (Boot-managed) | Prod schema migrations: `db/migration/V1__baseline.sql` baseline, `V2__seed_reference_data.sql` reference data, `V3__normalize_user_emails.sql` email normalization, `V4__event_images.sql` event-image metadata; disabled in dev. |
+| Flyway | 12.4.0 via `spring-boot-starter-flyway` (Boot-managed) | Prod schema migrations: `V1__baseline.sql` baseline through `V10__events_require_venue_profile.sql` (reference data, email normalization, event images, venue profiles, email verification, event-date index, contact messages, multi-page venues); disabled in dev. |
 | Actuator | managed by Boot 4.1.1 | Public `GET /actuator/health` liveness probe for nginx and uptime monitoring. |
-| metadata-extractor | 2.21.0 (Maven Central current stable) | Reads EXIF orientation/metadata from uploaded event images before the 480/960/1600 px JPEG variants are generated; the only image dependency added. |
+| Spring Mail (Jakarta Mail) | managed by Boot 4.1.1 | Verification email and site-inbox notification. `MailService` returns `DeliveryOutcome` (`HANDED_OFF`, `SKIPPED`, `FAILED`) after an asynchronous hand-off; with no `spring.mail.host` (dev) it returns `SKIPPED`. |
+| metadata-extractor | 2.21.0 (Maven Central current stable) | Reads EXIF orientation/metadata from uploaded event and venue images before the 480/960/1600 px JPEG variants are generated; the only image dependency added. |
 | jjwt | 0.12.x | JWT token generation/validation (api/impl/jackson). |
-| Lombok | — | Boilerplate reduction for entities. |
 
 ## Frontend (`diwakae.ui`)
 
@@ -32,11 +32,12 @@ PostgreSQL is the production database (live; see below), but it is not installed
 
 See [`H2.md`](H2.md) for connecting to the H2 console and troubleshooting.
 
-## Decision: local media storage for event images
+## Decision: local media storage for event and venue images
 
-Event images (at most 3 per event) are stored on the API host's local disk, not in PostgreSQL and
-not in an object store. The `event_images` row (Flyway V4) records `object_key`, `position` and the
-image dimensions; the JPEG files themselves are written under `app.media.root`:
+Event images (at most 3 per event) and venue-page images (at most 3 per page) are stored on the API
+host's local disk, not in PostgreSQL and not in an object store. The `event_images` row (Flyway V4)
+or `venue_images` row (Flyway V5) records `object_key`, `position` and the image dimensions; the JPEG
+files themselves are written under `app.media.root`:
 
 - dev: `./build/media` (inside the git-ignored `build/` directory),
 - prod: `/opt/diwakae/media` (default; override with `APP_MEDIA_ROOT`).
@@ -46,7 +47,7 @@ the prod directory with a one-year immutable cache; `SecurityConfig` permits `GE
 role-gates the image upload/delete routes. Uploads are capped at 10 MB per file and 12 MB per
 request (`spring.servlet.multipart.*`), with nginx allowing 13m only on the upload route.
 
-Variant files are written **`0644`** (`rw-r--r--`) into per-event directories created by the service;
+Variant files are written **`0644`** (`rw-r--r--`) into per-event or per-venue directories created by the services;
 those directories are traversable under the service's umask (normally `0755` with umask `022`), so
 the nginx workers, which run as `www-data`, can serve the files directly. Verify the effective modes
 with `namei -l /opt/diwakae/media`; the JDK temp-file default of `0600` for the files would make
@@ -70,14 +71,14 @@ Flyway migrations; Hibernate only validates it on boot.
 - Flyway (`spring-boot-starter-flyway`, which pulls in the Boot 4 `spring-boot-flyway`
   auto-configuration, plus the `flyway-database-postgresql` runtime module; versions managed by
   Spring Boot) applies `src/main/resources/db/migration/V1__baseline.sql` (schema),
-  `V2__seed_reference_data.sql` (4 cities, 7 genres), `V3__normalize_user_emails.sql` and
-  `V4__event_images.sql` (event-image metadata) automatically before JPA starts.
+  `V2__seed_reference_data.sql` (4 cities, 7 genres) and the later migrations
+  (`V3` email normalization through `V10` venue-profile ownership) automatically before JPA starts.
 - The dev profile is unchanged: `application-dev.properties` disables Flyway
   (`spring.flyway.enabled=false`) and keeps Hibernate `create-drop` plus `import.sql`.
 - The API ships as `build/libs/diwakae.jar` and runs under systemd behind nginx; the full runbook
   (env vars, TLS, backups, updates) is [`deployment.md`](deployment.md).
 - `ProductionProfileIntegrationTest` boots the `prod` profile against a `postgres:18`
-  Testcontainers container (Flyway history V1..V4, event-image schema, seeded reference data,
+  Testcontainers container (Flyway history V1..V10, event-image schema, seeded reference data,
   actuator health, H2 console off, role-protected event creation, CORS); it skips without Docker
   and runs in CI (`.github/workflows/ci.yml`).
 

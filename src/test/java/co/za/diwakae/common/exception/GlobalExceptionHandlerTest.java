@@ -33,6 +33,10 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.restdocs.mockmvc.MockMvcRestDocumentation.document;
@@ -56,12 +60,17 @@ class GlobalExceptionHandlerTest {
             fieldWithPath("message").description("Human-readable detail; validation errors join each field as `field: message`")
     };
 
+    private static final Clock FIXED_CLOCK =
+            Clock.fixed(Instant.parse("2026-10-31T08:15:30Z"), ZoneOffset.UTC);
+
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp(RestDocumentationContextProvider restDocumentation) {
         mockMvc = MockMvcBuilders.standaloneSetup(new ThrowingController())
-                .setControllerAdvice(new GlobalExceptionHandler())
+                .setControllerAdvice(new GlobalExceptionHandler(
+                        new ErrorResponseFactory(FIXED_CLOCK),
+                        new ValidationErrorFormatter()))
                 .apply(documentationConfiguration(restDocumentation))
                 .build();
     }
@@ -364,6 +373,16 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void responseStatus4xxWithoutReason_fallsBackToTheHttpReasonPhrase() throws Exception {
+        mockMvc.perform(post("/test/status-4xx-no-reason"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value("Bad Request"));
+    }
+
+    @Test
     void responseStatus5xx_returnsGenericMessageAndDoesNotLeakReason() throws Exception {
         mockMvc.perform(post("/test/status-5xx"))
                 .andExpect(status().isInternalServerError())
@@ -518,6 +537,11 @@ class GlobalExceptionHandlerTest {
         @PostMapping("/test/status-4xx")
         void status4xx() {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A developer-authored reason");
+        }
+
+        @PostMapping("/test/status-4xx-no-reason")
+        void status4xxNoReason() {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
 
         @PostMapping("/test/status-5xx")

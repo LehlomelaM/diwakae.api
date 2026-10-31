@@ -19,22 +19,21 @@ and a React single-page app that consumes it. There is no third-party auth, queu
 
 | Technology | Version | Role | Where configured / used |
 |---|---|---|---|
-| Java | 21 (toolchain) | Language/runtime | `build.gradle:11-15` |
-| Spring Boot | 4.1.1 | Framework, embedded Tomcat | `build.gradle:3` |
+| Java | 21 (toolchain) | Language/runtime | `build.gradle:13-17` |
+| Spring Boot | 4.1.1 | Framework, embedded Tomcat | `build.gradle:5` |
 | Gradle | 9.7.1 | Build, run, test, docs | `gradle/wrapper/gradle-wrapper.properties` |
-| Spring Web (MVC) | managed by Boot 4.1.1 | REST controllers, JSON | `build.gradle:30` |
-| Spring Data JPA | managed by Boot 4.1.1 | Repositories, paging, specifications | `build.gradle:31` |
-| Spring Security | 7.1 line, managed by Boot 4.1.1 | Stateless filter chain, route rules, BCrypt | `build.gradle:32`, `config/SecurityConfig.java` |
-| Jakarta Bean Validation | managed by Boot 4.1.1 | Request DTO constraints | `build.gradle:33`, `event/dto/EventRequest.java` |
-| Spring Boot Actuator | managed by Boot 4.1.1 | Public `GET /actuator/health` liveness probe for nginx/uptime monitoring | `build.gradle:34`, `application.properties:5-6`, `config/SecurityConfig.java:40-42` |
-| jjwt | 0.12.6 | JWT sign/verify (HS256) | `build.gradle:36,38-39`, `auth/JwtService.java` |
+| Spring Web (MVC) | managed by Boot 4.1.1 | REST controllers, JSON | `build.gradle:32` |
+| Spring Data JPA | managed by Boot 4.1.1 | Repositories, paging, specifications | `build.gradle:33` |
+| Spring Security | 7.1 line, managed by Boot 4.1.1 | Stateless filter chain, route rules, BCrypt | `build.gradle:34`, `config/SecurityConfig.java` |
+| Jakarta Bean Validation | managed by Boot 4.1.1 | Request DTO constraints | `build.gradle:35`, `event/dto/EventRequest.java` |
+| Spring Boot Actuator | managed by Boot 4.1.1 | Public `GET /actuator/health` liveness probe for nginx/uptime monitoring | `build.gradle:36`, `application.properties:5-6`, `config/SecurityConfig.java:166-172` |
+| jjwt | 0.12.6 | JWT sign/verify (HS256) | `build.gradle:46,48-49`, `auth/JwtService.java` |
 | Jackson (via Boot) | managed by Boot 4.1.1 | JSON serialization, REST Docs snippets | `auth/dto/AuthResponse.java` etc. |
-| Flyway | 12.4.0 (Boot-managed) | Prod schema migration: V1 baseline + V2 reference seed; disabled in dev | `build.gradle:35,40`, `src/main/resources/db/migration/`, `application-dev.properties:10-11` |
-| H2 | managed by Boot 4.1.1 | Dev in-memory database | `build.gradle:41-42`, `application-dev.properties:2-8` |
-| PostgreSQL driver | managed by Boot 4.1.1 | Prod database driver (production server: PostgreSQL 18.6) | `build.gradle:43`, `application-prod.properties:3-7` |
-| Lombok | managed by Boot 4.1.1 | Entity boilerplate | `build.gradle:44,46`, `user/User.java` |
-| Spring REST Docs | 4.0.1 | API docs generated from integration tests | `build.gradle:50` |
-| Asciidoctor | 5.0.2 | Renders the REST Docs book | `build.gradle:5,70-74` |
+| Flyway | 12.4.0 (Boot-managed) | Prod schema migration: V1 baseline + V2 reference seed; disabled in dev | `build.gradle:42,50`, `src/main/resources/db/migration/`, `application-dev.properties:10-11` |
+| H2 | managed by Boot 4.1.1 | Dev in-memory database | `build.gradle:51-52`, `application-dev.properties:2-8` |
+| PostgreSQL driver | managed by Boot 4.1.1 | Prod database driver (production server: PostgreSQL 18.6) | `build.gradle:53`, `application-prod.properties:3-7` |
+| Spring REST Docs | 4.0.1 | API docs generated from integration tests | `build.gradle:57,66` |
+| Asciidoctor | 5.0.2 | Renders the REST Docs book | `build.gradle:7,81-85` |
 
 ### Frontend (`diwakae.ui`)
 
@@ -61,30 +60,35 @@ A partygoer opens the app and the feed loads:
    `GET /api/events?page=&size=&cityId=&genreId=` and `GET /api/events/filters`.
 4. In dev the Vite server proxies `/api` to `http://localhost:8080`
    (`diwakae.ui/vite.config.js:8-10`).
-5. On the backend, `config/SecurityConfig.java:34-35` lets both public GETs through. Spring MVC
+5. On the backend, `config/SecurityConfig.java:109-124` lets both public GETs through. Spring MVC
    routes to `event/EventController.getEvents` / `.getFilters`.
-6. `event/EventService.getEvents` validates paging (`page >= 0` and `1 <= size <= 100`) and rejects
-   anything outside that range with `400`, sorts by `eventDate` ascending, and
-   turns the `EventFilter` record into a JPA `PredicateSpecification`
+6. `event/EventFeedService.getEvents` builds an `EventPageRequest`, whose canonical constructor
+   validates `page >= 0` and `1 <= size <= 100` and rejects anything outside that range with
+   `400`, and sorts by `eventDate` ascending (`event/EventPageRequest.java:19-30`). It turns the
+   `EventFilter` record into a JPA `PredicateSpecification`
    (`event/EventFilter.java:34-46`).
-7. `event/EventRepository.findAll` runs the query with an `@EntityGraph` for `venue` and `city`
-   (`event/EventRepository.java:15-17`), returning a `Page<Event>`.
-8. `EventService.toResponse` maps entities to `EventResponse`, normalizing dates to SAST
-   (`+02:00`), and the controller returns `200` JSON.
+7. `event/EventRepository.findAll` runs the query with an `@EntityGraph` for `city`
+   (`event/EventRepository.java:19-21`), returning a `Page<Event>`.
+8. `event/EventResponseMapper.toPage` maps entities to `EventResponse`, normalizes dates to SAST
+   (`+02:00`) and looks up venue summaries once per page (`event/EventResponseMapper.java:50-53`),
+   and the controller returns `200` JSON.
 9. TanStack Query caches the page; `Home.jsx` renders `EventCard`/`FeaturedEventCard` with
    `mainGenre`, date and city.
 
-A venue creates an event: `Login`/`Register` post to `/api/auth/*` and store the returned JWT in
-`localStorage` (`AuthProvider.jsx:6-20`); `POST /api/events` then sends
+A venue creates an event: `Register` creates an unverified account, `Login` (or the emailed
+verification link) obtains the JWT, and the app stores it in `localStorage`
+(`AuthProvider.jsx:6-20`); `POST /api/events` then sends
 `Authorization: Bearer <token>`. `JwtAuthenticationFilter` parses the token into an
 `AuthenticatedUser` and populates the `SecurityContext`; `SecurityConfig` requires
 `hasRole("VENUE")`; `EventController.createEvent` receives the principal via
-`@AuthenticationPrincipal` and `EventService.createEvent` validates genres/city, persists the
-event plus its ordered `EventGenre` links, and returns the created `EventResponse`.
+`@AuthenticationPrincipal` and `EventService.createEvent` checks venue-page ownership through
+`EventAccess.requireVenueOwned`, validates genres/city, persists the event plus its ordered
+`EventGenre` links, and returns the created `EventResponse` through `EventResponseMapper`
+(`event/EventService.java:68-86`, `event/EventAccess.java:26-31`).
 
 Operations probe the API: an external uptime monitor calls `GET /actuator/health` over HTTPS,
 nginx terminates TLS and proxies to the loopback-bound JAR, and `SecurityConfig` permits the
-endpoint without a token (`config/SecurityConfig.java:40-42`); it answers `200 {"status":"UP"}`
+endpoint without a token (`config/SecurityConfig.java:166-172`); it answers `200 {"status":"UP"}`
 (`HealthEndpointIntegrationTest.java:45-54`), which is the signal the monitor alerts on.
 
 Full step-by-step call chains with failure branches are in
@@ -162,26 +166,65 @@ flowchart TB
     subgraph web["HTTP layer - Spring MVC controllers"]
         authc["AuthController<br/>/api/auth"]
         eventc["EventController<br/>/api/events"]
+        venuec["VenueController<br/>/api/venues"]
+        venueeventsc["VenueEventsController<br/>/api/venues/{venueId}/events"]
         cityc["CityController<br/>/api/cities"]
         genrec["GenreController<br/>/api/genres"]
     end
 
     subgraph security["config + auth - security"]
-        secconfig["SecurityConfig<br/>filter chain, CORS, BCrypt, route rules"]
-        jwtfilter["JwtAuthenticationFilter<br/>OncePerRequestFilter, parses Bearer token"]
+        secconfig["SecurityConfig<br/>filter chain, headers, route rules, BCrypt"]
+        corsconfig["CorsConfig<br/>CORS origin allow-list"]
+        jwtfilter["JwtAuthenticationFilter<br/>case-insensitive Bearer parsing"]
         jwtservice["JwtService<br/>sign and verify HS256 tokens"]
-        authservice["AuthService<br/>register, login"]
+        jwtclaimtimes["JwtClaimTimes<br/>Instant to JJWT Date adapter"]
+        authservice["AuthService<br/>register, verify, resend, login"]
+        credentialsverifier["CredentialsVerifier<br/>401 vs unverified 403"]
         authuser["AuthenticatedUser<br/>typed principal record"]
         dtoauth["dto<br/>RegisterRequest, LoginRequest, AuthResponse"]
     end
 
+    subgraph user["user"]
+        useraccountservice["UserAccountService<br/>find, register, markVerified, authenticate"]
+        userentity["User<br/>entity"]
+        userrepo["UserRepository"]
+        role["Role<br/>VENUE, USER"]
+    end
+
     subgraph event["event"]
-        eventservice["EventService<br/>create, paged feed, filters"]
+        eventservice["EventService<br/>create, patch, delete, detail"]
+        eventfeedservice["EventFeedService<br/>feed, venue events, filters"]
+        eventimageservice["EventImageService<br/>upload, delete, reorder"]
+        eventaccess["EventAccess<br/>venue-page ownership checks"]
+        eventresponsemapper["EventResponseMapper<br/>entity to response, page mapping"]
+        eventpagerequest["EventPageRequest<br/>validated page/size and sort"]
+        eventimageorder["EventImageOrder<br/>validated reorder request"]
         eventfilter["EventFilter<br/>PredicateSpecification composition"]
         eventrepo["EventRepository<br/>JpaRepository + JpaSpecificationExecutor"]
+        eventimagerepo["EventImageRepository<br/>image rows"]
         evententity["Event<br/>entity"]
+        eventimageentity["EventImage<br/>entity"]
         eventgenre["EventGenre<br/>join entity with position"]
         dtoevent["dto<br/>EventRequest, EventResponse, EventGenreResponse, EventFiltersResponse, EventDateRangeResponse"]
+    end
+
+    subgraph image["event.image - shared image pipeline"]
+        imageprocessor["ImageProcessor<br/>decode, orient, resize, encode"]
+        exiforientation["ExifOrientation<br/>eight EXIF transforms"]
+        imagestorage["ImageStorage<br/>local variant files"]
+        mediaurlbuilder["MediaUrlBuilder<br/>relative variant URLs"]
+    end
+
+    subgraph venue["venue"]
+        venueservice["VenueService<br/>thin VenueSummaryProvider adapter"]
+        venueprofileservice["VenueProfileService<br/>create, list, read, update"]
+        venueimageservice["VenueImageService<br/>upload, delete, reorder"]
+        venuemapper["VenueResponseMapper<br/>entity to response"]
+        venrepo["VenueProfileRepository"]
+        venimgrepo["VenueImageRepository"]
+        venprofile["VenueProfile<br/>entity"]
+        venimage["VenueImage<br/>entity"]
+        dtovenue["dto<br/>VenueCreateRequest, VenueProfileResponse, VenueImageResponse"]
     end
 
     subgraph city["city"]
@@ -196,14 +239,17 @@ flowchart TB
         genreentity["Genre<br/>entity"]
     end
 
-    subgraph user["user"]
-        userentity["User<br/>entity"]
-        userrepo["UserRepository"]
-        role["Role<br/>VENUE, USER"]
+    subgraph mail["mail"]
+        mailservice["MailService<br/>returns DeliveryOutcome"]
+        smtpservice["SmtpMailService<br/>prepare, hand off, log"]
+        mailcomposer["MailMessageComposer<br/>MimeMessage shape"]
+        deliveryoutcome["DeliveryOutcome<br/>HANDED_OFF, SKIPPED, FAILED"]
     end
 
     subgraph common["common"]
         exhandler["GlobalExceptionHandler<br/>@RestControllerAdvice"]
+        errorfactory["ErrorResponseFactory<br/>single error body"]
+        validationformatter["ValidationErrorFormatter<br/>field messages"]
         errresponse["ErrorResponse<br/>timestamp, status, error, message"]
         errmsgs["ErrorMessages<br/>shared constants"]
     end
@@ -211,31 +257,77 @@ flowchart TB
     health["Actuator health endpoint<br/>GET /actuator/health"]
 
     authc --> authservice
-    authservice --> userrepo
+    authservice --> useraccountservice
+    authservice --> credentialsverifier
     authservice --> jwtservice
+    authservice --> mailservice
     authservice --> dtoauth
+    credentialsverifier --> useraccountservice
+    useraccountservice --> userrepo
+    useraccountservice --> role
+    userrepo --> userentity
+    userentity --> role
 
+    secconfig -.->|"CORS source"| corsconfig
     secconfig --> jwtfilter
     secconfig -.->|"permit / hasRole(VENUE)"| authc
     secconfig -.->|"permit public reads"| eventc
+    secconfig -.->|"permit public venue reads"| venueeventsc
+    secconfig -.->|"hasRole(VENUE) / public page"| venuec
     secconfig -.->|"permit GET /actuator/health"| health
     jwtfilter --> jwtservice
+    jwtservice --> jwtclaimtimes
     jwtservice --> authuser
     authuser --> role
 
     eventc --> eventservice
+    eventc --> eventfeedservice
+    eventc --> eventimageservice
     eventc --> authuser
     eventc --> dtoevent
+    venueeventsc --> eventfeedservice
+
     eventservice --> eventrepo
-    eventservice --> eventfilter
-    eventservice --> evententity
-    eventservice --> eventgenre
-    eventservice --> userrepo
-    eventservice --> cityservice
-    eventservice --> genreservice
+    eventservice --> eventaccess
+    eventservice --> eventresponsemapper
+    eventservice --> eventimageservice
+    eventfeedservice --> eventrepo
+    eventfeedservice --> eventpagerequest
+    eventfeedservice --> eventfilter
+    eventfeedservice --> eventresponsemapper
+    eventfeedservice --> cityservice
+    eventfeedservice --> genreservice
+    eventimageservice --> eventrepo
+    eventimageservice --> eventimagerepo
+    eventimageservice --> imageprocessor
+    eventimageservice --> imagestorage
+    eventimageservice --> eventaccess
+    eventimageservice --> eventresponsemapper
+    eventimageservice --> eventimageorder
+    eventaccess -.->|"VenueSummaryProvider"| venueservice
+    eventresponsemapper -.->|"VenueSummaryProvider"| venueservice
+    eventresponsemapper --> mediaurlbuilder
     eventrepo --> evententity
+    eventimagerepo --> eventimageentity
+    eventimageentity --> evententity
     eventgenre --> evententity
     eventgenre --> genreentity
+    imageprocessor --> exiforientation
+
+    venuec --> venueprofileservice
+    venuec --> venueimageservice
+    venuec --> dtovenue
+    venueservice --> venueprofileservice
+    venueprofileservice --> venrepo
+    venueprofileservice --> venuemapper
+    venueimageservice --> venrepo
+    venueimageservice --> venimgrepo
+    venueimageservice --> imageprocessor
+    venueimageservice --> imagestorage
+    venueimageservice --> venuemapper
+    venrepo --> venprofile
+    venimgrepo --> venimage
+    venimage --> venprofile
 
     cityc --> cityservice
     cityservice --> cityrepo
@@ -245,14 +337,17 @@ flowchart TB
     genreservice --> genrerepo
     genrerepo --> genreentity
 
-    userrepo --> userentity
-    userentity --> role
+    mailservice --> smtpservice
+    mailservice --> deliveryoutcome
+    smtpservice --> mailcomposer
 
-    exhandler --> errresponse
+    exhandler --> errorfactory
+    errorfactory --> errresponse
+    exhandler --> validationformatter
     exhandler --> errmsgs
 
     classDef securityfill fill:#fde,stroke:#a35
-    class securityfill secconfig,jwtfilter,jwtservice,authservice,authuser
+    class securityfill secconfig,corsconfig,jwtfilter,jwtservice,jwtclaimtimes,authservice,credentialsverifier,authuser
 ```
 
 Detail: [diagrams/components.md](diagrams/components.md).
@@ -261,9 +356,14 @@ Detail: [diagrams/components.md](diagrams/components.md).
 
 ```mermaid
 erDiagram
-    USERS ||--o{ EVENTS : "hosts via venue_id"
-    CITIES ||--o{ EVENTS : "located in via city_id"
+    USERS ||--o{ VENUE_PROFILES : "owns"
+    USERS ||--o{ EMAIL_VERIFICATION_TOKENS : "requested"
+    USERS |o--o{ CONTACT_MESSAGES : "optional author"
+    VENUE_PROFILES ||--o{ VENUE_IMAGES : "has"
+    VENUE_PROFILES ||--o{ EVENTS : "hosts"
+    CITIES ||--o{ EVENTS : "located in"
     EVENTS ||--o{ EVENT_GENRES : "tagged with"
+    EVENTS ||--o{ EVENT_IMAGES : "has"
     GENRES ||--o{ EVENT_GENRES : "applied to"
 
     USERS {
@@ -272,6 +372,41 @@ erDiagram
         varchar name
         varchar password_hash
         varchar role
+        timestamp created_at
+        timestamp verified_at
+    }
+
+    VENUE_PROFILES {
+        bigint id PK
+        bigint user_id FK
+        varchar venue_name
+        varchar venue_type
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    VENUE_IMAGES {
+        bigint id PK
+        bigint venue_id FK
+        varchar object_key
+        smallint position
+        int width
+        int height
+    }
+
+    EMAIL_VERIFICATION_TOKENS {
+        bigint id PK
+        bigint user_id FK
+        varchar token_hash UK
+        timestamp expires_at
+        timestamp used_at
+    }
+
+    CONTACT_MESSAGES {
+        bigint id PK
+        bigint user_id FK
+        varchar category
+        varchar status
         timestamp created_at
     }
 
@@ -287,7 +422,7 @@ erDiagram
 
     EVENTS {
         bigint id PK
-        bigint venue_id FK
+        bigint venue_profile_id FK
         varchar title
         text description
         timestamp event_date
@@ -299,6 +434,15 @@ erDiagram
         bigint event_id FK
         bigint genre_id FK
         int position
+    }
+
+    EVENT_IMAGES {
+        bigint id PK
+        bigint event_id FK
+        varchar object_key
+        smallint position
+        int width
+        int height
     }
 ```
 
@@ -387,7 +531,7 @@ Detail: [diagrams/frontend.md](diagrams/frontend.md).
 ## Key decisions and trade-offs
 
 - **Stateless JWT auth over server sessions.** `SecurityConfig` sets
-  `SessionCreationPolicy.STATELESS` and disables CSRF (`config/SecurityConfig.java:29-31`).
+  `SessionCreationPolicy.STATELESS` and disables CSRF (`config/SecurityConfig.java:49-58`).
   Trade-off: horizontal scalability and a clean API for the SPA, but the token cannot be revoked
   before expiry; rotating `app.jwt.secret` invalidates all tokens
   (`application.properties:12-16`).
@@ -409,14 +553,14 @@ Detail: [diagrams/frontend.md](diagrams/frontend.md).
   single-box deploy, but one host is one failure domain and releases are restart-with-rollback
   (`src/docs/deployment.md:333-346`).
 - **REST Docs generated from tests.** The API contract is produced by integration tests, so it
-  cannot silently drift (`src/docs/API.md:3-5`, `build.gradle:60-74`). Trade-off: docs only cover
+  cannot silently drift (`src/docs/API.md:3-5`, `build.gradle:57,66,71-85`). Trade-off: docs only cover
   what tests document, and the Gradle build is heavier.
 - **Single composable feed filter.** `EventFilter` turns optional fields into
   `PredicateSpecification`s rather than adding query methods/endpoints
   (`event/EventFilter.java:10-22,34-46`). Trade-off: filters share one endpoint and are easy to
   extend.
 - **CORS allow-list, credentials disabled.** Explicit origins with `allowCredentials(false)` to
-  avoid the wildcard+credentials hazard (`config/SecurityConfig.java:65-76`). Trade-off: the
+  avoid the wildcard+credentials hazard (`config/CorsConfig.java:29-63`). Trade-off: the
   production origin is injected per environment (`CORS_ALLOWED_ORIGINS`) while the committed
   default stays the Vite dev origin (`application.properties:19-24`).
 
@@ -429,14 +573,14 @@ items. Reported, not fixed.
 
 - **Production schema management gap — resolved.** Flyway is now a dependency and
   `V1__baseline.sql` + `V2__seed_reference_data.sql` manage the prod schema; dev keeps Hibernate
-  `create-drop` + `import.sql` with Flyway disabled (`build.gradle:35,40`,
+  `create-drop` + `import.sql` with Flyway disabled (`build.gradle:42,50`,
   `src/main/resources/db/migration/`, `application-dev.properties:10-11`,
   `application-prod.properties:6`).
 - **Observability and prod hardening — live.** Actuator exposes only `health`, permitted publicly
-  (`build.gradle:34`, `application.properties:5-6`, `config/SecurityConfig.java:40-42`); prod binds
+  (`build.gradle:36`, `application.properties:5-6`, `config/SecurityConfig.java:166-172`); prod binds
   Tomcat to loopback behind nginx with forward headers
   (`application-prod.properties:11-12`); the JAR is `diwakae.jar` under systemd
-  (`build.gradle:76-78`).
+  (`build.gradle:87-89`).
 
 ### Open gaps
 
@@ -444,8 +588,8 @@ items. Reported, not fixed.
   (`suggestion.md:9-11`), that the "upcoming" filter is missing (`suggestion.md:35-37`), that
   pagination size is unbounded (`suggestion.md:33-34`), that the principal is fragile/re-queried
   (`suggestion.md:25-27`), and that there is no generic 500 handler (`suggestion.md:44-47`). All
-  of these are now implemented: `SecurityConfig.corsConfigurationSource`,
-  `EventFilter.upcomingPredicate` + `upcoming=true` default, `EventService.MAX_PAGE_SIZE = 100` (sizes outside `1..100` are rejected with `400`, not clamped),
+  of these are now implemented: `CorsConfig.corsConfigurationSource`,
+  `EventFilter.upcomingPredicate` + `upcoming=true` default, `EventPageRequest` enforcing `1..100` (sizes outside that range are rejected with `400`, not clamped),
   the `AuthenticatedUser` typed principal via `@AuthenticationPrincipal`, and
   `GlobalExceptionHandler.handleUnhandled`.
 - **Frontend `README.md` says "React 18"** (`diwakae.ui/README.md:9`) but the installed and

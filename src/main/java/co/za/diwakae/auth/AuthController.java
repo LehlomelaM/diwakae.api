@@ -14,6 +14,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Objects;
+
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
@@ -21,7 +23,7 @@ public class AuthController {
     private final AuthService authService;
 
     public AuthController(AuthService authService) {
-        this.authService = authService;
+        this.authService = Objects.requireNonNull(authService, "authService");
     }
 
     @PostMapping("/register")

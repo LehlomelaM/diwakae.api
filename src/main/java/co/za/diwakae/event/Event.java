@@ -14,28 +14,19 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.OrderBy;
 import jakarta.persistence.Table;
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
-import lombok.Setter;
 import org.hibernate.annotations.Fetch;
 import org.hibernate.annotations.FetchMode;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 @Entity
 @Table(name = "events", indexes = {
         @Index(name = "idx_events_city_id", columnList = "city_id"),
         @Index(name = "idx_events_venue_profile_id", columnList = "venue_profile_id")
 })
-@Getter
-@Setter
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
 public class Event {
 
     @Id
@@ -49,7 +40,7 @@ public class Event {
      * here would create a package cycle between the event and venue features. Display data and
      * ownership checks go through {@link VenueSummaryProvider} instead.</p>
      */
-    @Column(name = "venue_profile_id")
+    @Column(name = "venue_profile_id", nullable = false)
     private Long venueProfileId;
 
     @Column(nullable = false)
@@ -76,7 +67,6 @@ public class Event {
     @OneToMany(mappedBy = "event", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("position ASC")
     @Fetch(FetchMode.SUBSELECT)
-    @Builder.Default
     private List<EventGenre> genres = new ArrayList<>();
 
     /**
@@ -89,6 +79,146 @@ public class Event {
     @OneToMany(mappedBy = "event", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("position ASC")
     @Fetch(FetchMode.SUBSELECT)
-    @Builder.Default
     private List<EventImage> images = new ArrayList<>();
+
+    /** Required by JPA. Application code creates events through {@link #builder()}. */
+    protected Event() {
+    }
+
+    public static EventBuilder builder() {
+        return new EventBuilder();
+    }
+
+    public Long getId() {
+        return id;
+    }
+
+    public void setId(Long id) {
+        this.id = id;
+    }
+
+    public Long getVenueProfileId() {
+        return venueProfileId;
+    }
+
+    public void setVenueProfileId(Long venueProfileId) {
+        this.venueProfileId = Objects.requireNonNull(venueProfileId, "venueProfileId");
+    }
+
+    public String getTitle() {
+        return title;
+    }
+
+    public void setTitle(String title) {
+        this.title = Objects.requireNonNull(title, "title");
+    }
+
+    public String getDescription() {
+        return description;
+    }
+
+    public void setDescription(String description) {
+        this.description = description;
+    }
+
+    public OffsetDateTime getEventDate() {
+        return eventDate;
+    }
+
+    public void setEventDate(OffsetDateTime eventDate) {
+        this.eventDate = Objects.requireNonNull(eventDate, "eventDate");
+    }
+
+    public City getCity() {
+        return city;
+    }
+
+    public void setCity(City city) {
+        this.city = Objects.requireNonNull(city, "city");
+    }
+
+    public List<EventGenre> getGenres() {
+        return genres;
+    }
+
+    public void setGenres(List<EventGenre> genres) {
+        this.genres = Objects.requireNonNull(genres, "genres");
+    }
+
+    public List<EventImage> getImages() {
+        return images;
+    }
+
+    public void setImages(List<EventImage> images) {
+        this.images = Objects.requireNonNull(images, "images");
+    }
+
+    /** Builds a complete event; creation-time invariants are checked here. */
+    public static class EventBuilder {
+
+        private Long id;
+        private Long venueProfileId;
+        private String title;
+        private String description;
+        private OffsetDateTime eventDate;
+        private City city;
+        private List<EventGenre> genres = new ArrayList<>();
+        private List<EventImage> images = new ArrayList<>();
+
+        EventBuilder() {
+        }
+
+        public EventBuilder id(Long id) {
+            this.id = id;
+            return this;
+        }
+
+        public EventBuilder venueProfileId(Long venueProfileId) {
+            this.venueProfileId = venueProfileId;
+            return this;
+        }
+
+        public EventBuilder title(String title) {
+            this.title = title;
+            return this;
+        }
+
+        public EventBuilder description(String description) {
+            this.description = description;
+            return this;
+        }
+
+        public EventBuilder eventDate(OffsetDateTime eventDate) {
+            this.eventDate = eventDate;
+            return this;
+        }
+
+        public EventBuilder city(City city) {
+            this.city = city;
+            return this;
+        }
+
+        public EventBuilder genres(List<EventGenre> genres) {
+            this.genres = genres;
+            return this;
+        }
+
+        public EventBuilder images(List<EventImage> images) {
+            this.images = images;
+            return this;
+        }
+
+        public Event build() {
+            Event event = new Event();
+            event.id = id;
+            event.venueProfileId = Objects.requireNonNull(venueProfileId, "venueProfileId");
+            event.title = Objects.requireNonNull(title, "title");
+            event.description = description;
+            event.eventDate = Objects.requireNonNull(eventDate, "eventDate");
+            event.city = Objects.requireNonNull(city, "city");
+            event.genres = Objects.requireNonNull(genres, "genres");
+            event.images = Objects.requireNonNull(images, "images");
+            return event;
+        }
+    }
 }

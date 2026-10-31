@@ -34,7 +34,7 @@ public enum ContactCategory {
         }
     }
 
-    private static String allowedValues() {
+    static String allowedValues() {
         StringBuilder values = new StringBuilder();
         for (ContactCategory category : values()) {
             if (!values.isEmpty()) {

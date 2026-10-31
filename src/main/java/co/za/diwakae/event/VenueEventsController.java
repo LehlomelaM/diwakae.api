@@ -20,10 +20,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/venues/{venueId}/events")
 public class VenueEventsController {
 
-    private final EventService eventService;
+    private final EventFeedService eventFeedService;
 
-    public VenueEventsController(EventService eventService) {
-        this.eventService = eventService;
+    public VenueEventsController(EventFeedService eventFeedService) {
+        this.eventFeedService = eventFeedService;
     }
 
     @GetMapping
@@ -31,6 +31,6 @@ public class VenueEventsController {
             @PathVariable Long venueId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
-        return ResponseEntity.ok(eventService.getEventsForVenueProfile(venueId, page, size));
+        return ResponseEntity.ok(eventFeedService.getEventsForVenueProfile(venueId, page, size));
     }
 }

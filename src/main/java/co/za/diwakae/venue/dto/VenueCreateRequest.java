@@ -1,6 +1,7 @@
 package co.za.diwakae.venue.dto;
 
 import co.za.diwakae.venue.VenueType;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 /**
@@ -9,7 +10,7 @@ import jakarta.validation.constraints.Size;
  * There is no owner id here: the owner always comes from the authenticated principal.
  */
 public record VenueCreateRequest(
-        @Size(max = 255) String venueName,
+        @NotBlank @Size(max = 255) String venueName,
         @Size(max = 255) String contactPerson,
         @Size(max = 64) String phone,
         @Size(max = 255) String streetAddress,

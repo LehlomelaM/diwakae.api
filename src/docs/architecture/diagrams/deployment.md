@@ -43,13 +43,13 @@ flowchart LR
 | Migrations | disabled (`spring.flyway.enabled=false`) | `flyway-core` + `flyway-database-postgresql` run on boot before JPA starts | `application-dev.properties:10-11`, `build.gradle:35,40`, `src/main/resources/db/migration/V1__baseline.sql`, `V2__seed_reference_data.sql` |
 | Seed data | `import.sql` demo venue + ~30 events | V2 reference data only: 4 cities, 7 genres | `import.sql:1-5`, `V2__seed_reference_data.sql:1-2` |
 | Dialect | `org.hibernate.dialect.H2Dialect` | `org.hibernate.dialect.PostgreSQLDialect` | `application-dev.properties:7`, `application-prod.properties:7` |
-| H2 console | enabled at `/h2-console`, framed with `sameOrigin` | disabled | `application-dev.properties:8`, `application-prod.properties:8`, `config/SecurityConfig.java:30,39` |
+| H2 console | enabled at `/h2-console`, framed with `SAMEORIGIN` on that path only (`DENY` elsewhere) | disabled | `application-dev.properties:8`, `application-prod.properties:8`, `config/SecurityConfig.java:43-44,69-77` |
 | Server port | 8080 | 8080 | `application.properties:3` |
 | Bind address | all interfaces (default) | loopback `127.0.0.1`, so only nginx reaches Tomcat | `application-prod.properties:12` |
 | Proxy headers | n/a | `server.forward-headers-strategy=framework` (honours `X-Forwarded-*` from nginx) | `application-prod.properties:11` |
 | JWT secret / lifetime | placeholder secret, 86 400 000 ms (24 h) | real secret via `APP_JWT_SECRET` env var | `application.properties:12-17` |
-| CORS origins | `http://localhost:5173` default plus `http://localhost:*` pattern | `CORS_ALLOWED_ORIGINS` env var (e.g. `https://app.<yourdomain>`) | `application.properties:19-24`, `application-dev.properties:13-17`, `config/SecurityConfig.java:65-76` |
-| Health probe | endpoint reachable directly | `GET /actuator/health` public through nginx | `application.properties:5-6`, `config/SecurityConfig.java:40-42` |
+| CORS origins | `http://localhost:5173` default plus `http://localhost:*` pattern | `CORS_ALLOWED_ORIGINS` env var (e.g. `https://app.<yourdomain>`) | `application.properties:19-24`, `application-dev.properties:13-17`, `config/CorsConfig.java:29-63` |
+| Health probe | endpoint reachable directly | `GET /actuator/health` public through nginx | `application.properties:5-6`, `config/SecurityConfig.java:166-172` |
 | Artifact | `./gradlew bootRun` from source | `build/libs/diwakae.jar` under systemd as user `diwakae` | `build.gradle:76-78`, `src/docs/deployment.md:220-270` |
 
 ## Running it
@@ -84,7 +84,7 @@ PostgreSQL, nginx/TLS, backups, updates and rollback - is `src/docs/deployment.m
   can reach it, and nginx terminates TLS for `api.<yourdomain>` and forwards `X-Forwarded-*`
   (`application-prod.properties:11-12`, `src/docs/deployment.md:272-319`).
 - **Health is the only exposed actuator endpoint**, permitted without a token so nginx and external
-  uptime monitors can probe it (`application.properties:5-6`, `config/SecurityConfig.java:40-42`).
+  uptime monitors can probe it (`application.properties:5-6`, `config/SecurityConfig.java:166-172`).
 - **OS level:** dedicated deploy user, key-only SSH with root login disabled, UFW allowing only
   22/80/443, fail2ban, unattended-upgrades and timezone UTC (`src/docs/deployment.md:164-180`).
 - **JWT secret:** the committed placeholder in `application.properties:16` must not be used in

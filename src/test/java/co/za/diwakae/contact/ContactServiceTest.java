@@ -4,6 +4,7 @@ import co.za.diwakae.common.exception.InvalidRequestException;
 import co.za.diwakae.common.exception.RateLimitExceededException;
 import co.za.diwakae.contact.dto.ContactRequest;
 import co.za.diwakae.contact.dto.ContactResponse;
+import co.za.diwakae.mail.DeliveryOutcome;
 import co.za.diwakae.mail.MailService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,13 +12,14 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
-import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -89,11 +91,11 @@ class ContactServiceTest {
     }
 
     @Test
-    void submit_stillSucceedsWhenTheNotificationThrows() {
+    void submit_stillSucceedsWhenTheNotificationCannotBePrepared() {
         given(contactMessageRepository.save(any(ContactMessage.class)))
                 .willAnswer(invocation -> invocation.getArgument(0));
-        willThrow(new IllegalStateException("mail relay down"))
-                .given(mailService).sendSiteNotification(anyString(), anyString());
+        given(mailService.sendSiteNotification(anyString(), anyString()))
+                .willReturn(DeliveryOutcome.FAILED);
 
         ContactResponse response = contactService.submit(request("COMPLAINT"), CLIENT_IP);
 
@@ -102,10 +104,31 @@ class ContactServiceTest {
     }
 
     @Test
+    void submit_handsTheNotificationOffOnlyAfterCommit() {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            given(contactMessageRepository.save(any(ContactMessage.class)))
+                    .willAnswer(invocation -> invocation.getArgument(0));
+
+            contactService.submit(request("QUERY"), CLIENT_IP);
+
+            verify(mailService, never()).sendSiteNotification(anyString(), anyString());
+
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(TransactionSynchronization::afterCommit);
+
+            verify(mailService).sendSiteNotification(anyString(), anyString());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
     void submit_rejectsAnUnknownCategoryBeforePersisting() {
         assertThatThrownBy(() -> contactService.submit(request("NOT_A_CATEGORY"), CLIENT_IP))
                 .isInstanceOf(InvalidRequestException.class)
-                .hasMessageContaining("category: must be one of");
+                .hasMessage("category: must be one of COMPLAINT, IMPROVEMENT, QUERY, "
+                        + "SITE_PROBLEM, CONTENT_REPORT, ACCOUNT_HELP, VENUE_PARTNERSHIP");
 
         verify(contactMessageRepository, never()).save(any());
         verify(mailService, never()).sendSiteNotification(anyString(), anyString());

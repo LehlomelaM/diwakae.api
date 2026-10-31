@@ -1,5 +1,12 @@
 package co.za.diwakae.common;
 
+/**
+ * Client-facing messages shared by more than one feature.
+ *
+ * <p>A constant holder only: no logic, no state. Every value here is safe to return to a client —
+ * it names no SQL, path, token or stored value. A message used by a single feature belongs in that
+ * feature, not here.</p>
+ */
 public final class ErrorMessages {
 
     public static final String EMAIL_ALREADY_REGISTERED = "Email already registered";

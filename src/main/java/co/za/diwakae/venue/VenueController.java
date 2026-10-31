@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Venue pages owned by the authenticated account, plus the public read of any venue page.
@@ -37,10 +38,14 @@ import java.util.List;
 @RequestMapping("/api/venues")
 public class VenueController {
 
-    private final VenueService venueService;
+    private final VenueProfileService venueProfileService;
+    private final VenueImageService venueImageService;
 
-    public VenueController(VenueService venueService) {
-        this.venueService = venueService;
+    public VenueController(VenueProfileService venueProfileService,
+                           VenueImageService venueImageService) {
+        this.venueProfileService = Objects.requireNonNull(
+                venueProfileService, "venueProfileService");
+        this.venueImageService = Objects.requireNonNull(venueImageService, "venueImageService");
     }
 
     @PostMapping
@@ -48,7 +53,7 @@ public class VenueController {
     public ResponseEntity<VenueProfileResponse> createVenue(
             @Valid @RequestBody VenueCreateRequest request,
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        VenueProfileResponse created = venueService.createProfile(venue.id(), request);
+        VenueProfileResponse created = venueProfileService.createProfile(venue.id(), request);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -56,12 +61,12 @@ public class VenueController {
     @PreAuthorize("hasRole('VENUE')")
     public ResponseEntity<List<VenueProfileResponse>> getMyVenues(
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        return ResponseEntity.ok(venueService.getProfiles(venue.id()));
+        return ResponseEntity.ok(venueProfileService.getProfiles(venue.id()));
     }
 
     @GetMapping("/{venueId}")
     public ResponseEntity<VenueProfileResponse> getPublicVenue(@PathVariable Long venueId) {
-        return ResponseEntity.ok(venueService.getPublicProfile(venueId));
+        return ResponseEntity.ok(venueProfileService.getPublicProfile(venueId));
     }
 
     @PatchMapping("/{venueId}")
@@ -70,7 +75,7 @@ public class VenueController {
             @PathVariable Long venueId,
             @Valid @RequestBody VenueProfileRequest request,
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        return ResponseEntity.ok(venueService.updateProfile(venueId, venue.id(), request));
+        return ResponseEntity.ok(venueProfileService.updateProfile(venueId, venue.id(), request));
     }
 
     @PostMapping(path = "/{venueId}/images", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -79,7 +84,7 @@ public class VenueController {
             @PathVariable Long venueId,
             @RequestPart("file") MultipartFile file,
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        VenueImageResponse image = venueService.addImage(venueId, venue.id(), file);
+        VenueImageResponse image = venueImageService.addImage(venueId, venue.id(), file);
         return ResponseEntity.status(HttpStatus.CREATED).body(image);
     }
 
@@ -90,7 +95,7 @@ public class VenueController {
             @Valid @RequestBody VenueImageOrderRequest request,
             @AuthenticationPrincipal AuthenticatedUser venue) {
         return ResponseEntity.ok(
-                venueService.reorderImages(venueId, venue.id(), request.imageIds()));
+                venueImageService.reorderImages(venueId, venue.id(), request.imageIds()));
     }
 
     @DeleteMapping("/{venueId}/images/{imageId}")
@@ -99,7 +104,7 @@ public class VenueController {
             @PathVariable Long venueId,
             @PathVariable Long imageId,
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        venueService.deleteImage(venueId, imageId, venue.id());
+        venueImageService.deleteImage(venueId, imageId, venue.id());
         return ResponseEntity.noContent().build();
     }
 }

@@ -72,6 +72,17 @@ class SecurityConfigTest {
                 .andExpect(status().isOk());
     }
 
+    /**
+     * Clickjacking protection stays at the default {@code DENY} for ordinary responses; only the
+     * H2 console path is relaxed to {@code SAMEORIGIN}.
+     */
+    @Test
+    void getEvents_keepsDefaultDenyFrameOptions() throws Exception {
+        mockMvc.perform(get("/api/events?page=0&size=10"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Frame-Options", "DENY"));
+    }
+
     @Test
     void getEvents_withGenreIdIsReachableWithoutToken() throws Exception {
         mockMvc.perform(get("/api/events").param("page", "0").param("size", "10").param("genreId", "1"))

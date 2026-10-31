@@ -31,9 +31,15 @@ import org.springframework.web.multipart.MultipartFile;
 public class EventController {
 
     private final EventService eventService;
+    private final EventFeedService eventFeedService;
+    private final EventImageService eventImageService;
 
-    public EventController(EventService eventService) {
+    public EventController(EventService eventService,
+                           EventFeedService eventFeedService,
+                           EventImageService eventImageService) {
         this.eventService = eventService;
+        this.eventFeedService = eventFeedService;
+        this.eventImageService = eventImageService;
     }
 
     @PostMapping
@@ -51,12 +57,13 @@ public class EventController {
             @RequestParam(required = false) Long cityId,
             @RequestParam(required = false) Long genreId,
             @RequestParam(defaultValue = "true") boolean upcoming) {
-        return ResponseEntity.ok(eventService.getEvents(page, size, new EventFilter(cityId, genreId, upcoming)));
+        return ResponseEntity.ok(
+                eventFeedService.getEvents(page, size, new EventFilter(cityId, genreId, upcoming)));
     }
 
     @GetMapping("/filters")
     public ResponseEntity<EventFiltersResponse> getFilters() {
-        return ResponseEntity.ok(eventService.getFilters());
+        return ResponseEntity.ok(eventFeedService.getFilters());
     }
 
     /** Public detail view: direct links and the venue edit form both load an event this way. */
@@ -99,7 +106,7 @@ public class EventController {
             @PathVariable Long eventId,
             @RequestPart("file") MultipartFile file,
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        return ResponseEntity.ok(eventService.addImage(eventId, file, venue.id()));
+        return ResponseEntity.ok(eventImageService.addImage(eventId, file, venue.id()));
     }
 
     @PutMapping("/{eventId}/images/order")
@@ -109,7 +116,7 @@ public class EventController {
             @Valid @RequestBody EventImageOrderRequest request,
             @AuthenticationPrincipal AuthenticatedUser venue) {
         return ResponseEntity.ok(
-                eventService.reorderImages(eventId, venue.id(), request.imageIds()));
+                eventImageService.reorderImages(eventId, venue.id(), request.imageIds()));
     }
 
     @DeleteMapping("/{eventId}/images/{imageId}")
@@ -118,7 +125,7 @@ public class EventController {
             @PathVariable Long eventId,
             @PathVariable Long imageId,
             @AuthenticationPrincipal AuthenticatedUser venue) {
-        eventService.deleteImage(eventId, imageId, venue.id());
+        eventImageService.deleteImage(eventId, imageId, venue.id());
         return ResponseEntity.noContent().build();
     }
 }

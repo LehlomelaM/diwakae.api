@@ -23,6 +23,10 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
  * denial. The rethrow is deliberate: {@code ExceptionHandlerExceptionResolver} sees that the
  * handler threw the original exception and returns {@code null}, leaving the exception to
  * continue through the resolver chain and out of the DispatcherServlet.
+ *
+ * <p>This is a documented deviation from the normal error contract: method-security denials,
+ * like filter-chain denials, are status-only 401/403 responses with no {@code ErrorResponse}
+ * body. The security layer must not hand-roll error JSON.
  */
 @RestControllerAdvice
 @Order(Ordered.HIGHEST_PRECEDENCE)

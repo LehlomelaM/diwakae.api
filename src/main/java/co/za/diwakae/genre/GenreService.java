@@ -1,11 +1,11 @@
 package co.za.diwakae.genre;
 
 import co.za.diwakae.genre.dto.GenreResponse;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Objects;
 
 @Service
 public class GenreService {
@@ -13,12 +13,12 @@ public class GenreService {
     private final GenreRepository genreRepository;
 
     public GenreService(GenreRepository genreRepository) {
-        this.genreRepository = genreRepository;
+        this.genreRepository = Objects.requireNonNull(genreRepository, "genreRepository");
     }
 
     @Transactional(readOnly = true)
     public List<GenreResponse> getGenres() {
-        return genreRepository.findAll(Sort.by("name").ascending()).stream()
+        return genreRepository.findAllByOrderByNameAsc().stream()
                 .map(this::toResponse)
                 .toList();
     }

@@ -38,6 +38,12 @@ The endpoint summaries below are a quick index only. The rendered document is th
 | `POST` | `/api/contact` | Public; `201` | `ContactControllerIntegrationTest` |
 | `GET` | `/actuator/health` | Public | `HealthEndpointIntegrationTest` |
 
+`401` and `403` responses produced by the Spring Security filter chain are **status-only**: the
+body is empty. They are not routed through `GlobalExceptionHandler` and deliberately carry no
+`ErrorResponse`. This is a documented deviation from the JSON error envelope used for handled
+exceptions; a *handled* `403` (for example an unverified login) still carries `ErrorResponse`. The
+generated document describes both cases under Conventions and Error response.
+
 The event feed returns upcoming events by default; pass `upcoming=false` to include past events.
 `size` defaults to `10`. Pagination is validated, not capped: `page` must be `>= 0` and `size` must
 be between `1` and `100`, otherwise the request is a `400`. The same rule applies to

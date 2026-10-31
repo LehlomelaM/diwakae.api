@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -15,8 +16,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * the application even when it is reached directly.
  *
  * <p>State is per process and lost on restart, which is acceptable for abuse damping. Keys are
- * client IPs; the map is bounded by dropping expired windows once it grows past
- * {@value #MAX_TRACKED_KEYS}. No runtime dependency is added.</p>
+ * client IPs; the map is kept at or below {@value #MAX_TRACKED_KEYS} by pruning expired windows
+ * before a new key is inserted and, if it is still full, evicting the oldest live window. No
+ * runtime dependency is added.</p>
  */
 @Component
 public class ContactRateLimiter {
@@ -51,7 +53,7 @@ public class ContactRateLimiter {
     public boolean tryAcquire(String clientKey) {
         String key = clientKey == null || clientKey.isBlank() ? KEY_UNKNOWN : clientKey;
         Instant now = Instant.now();
-        dropExpiredWhenCrowded(now);
+        ensureRoomFor(key, now);
 
         Window updated = windows.compute(key, (ignored, current) ->
                 current == null || current.expiredAt(now, windowLength)
@@ -61,11 +63,27 @@ public class ContactRateLimiter {
         return updated.count() <= maxRequests;
     }
 
-    private void dropExpiredWhenCrowded(Instant now) {
-        if (windows.size() <= MAX_TRACKED_KEYS) {
+    /**
+     * Makes space <em>before</em> the new key is inserted. Pruning only after the map had already
+     * grown let a burst of distinct client IPs push it past {@value #MAX_TRACKED_KEYS}. If every
+     * tracked window is still live, the oldest one is evicted so the memory bound holds. Eviction
+     * resets that one client's window; the bound is a memory guard, not a per-client guarantee.
+     */
+    private void ensureRoomFor(String incomingKey, Instant now) {
+        if (windows.size() < MAX_TRACKED_KEYS || windows.containsKey(incomingKey)) {
             return;
         }
         windows.entrySet().removeIf(entry -> entry.getValue().expiredAt(now, windowLength));
+        if (windows.size() < MAX_TRACKED_KEYS) {
+            return;
+        }
+        windows.entrySet().stream()
+                .min(Comparator.comparing(entry -> entry.getValue().start()))
+                .ifPresent(entry -> windows.remove(entry.getKey()));
+    }
+
+    int trackedKeys() {
+        return windows.size();
     }
 
     private record Window(Instant start, int count) {

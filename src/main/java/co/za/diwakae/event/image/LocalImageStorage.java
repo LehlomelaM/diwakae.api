@@ -67,6 +67,7 @@ public class LocalImageStorage implements ImageStorage {
         String objectKey = namespace.prefix() + "/" + ownerId + "/" + UUID.randomUUID();
         Path directory = resolveUnderRoot(objectKey).getParent();
         List<Path> written = new ArrayList<>();
+        boolean stored = false;
 
         try {
             Files.createDirectories(directory);
@@ -76,14 +77,15 @@ public class LocalImageStorage implements ImageStorage {
                 writeAtomically(target, variant.data());
                 written.add(target);
             }
+            stored = true;
             return objectKey;
-        } catch (IOException | RuntimeException ex) {
-            written.forEach(this::deleteQuietly);
-            if (ex instanceof InvalidMediaKeyException invalidKey) {
-                throw invalidKey;
-            }
+        } catch (IOException ex) {
             log.error("Failed to store image {}", objectKey, ex);
             throw new MediaStorageException("Could not store the image", ex);
+        } finally {
+            if (!stored) {
+                written.forEach(this::deleteQuietly);
+            }
         }
     }
 

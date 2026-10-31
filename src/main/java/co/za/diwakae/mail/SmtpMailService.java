@@ -9,13 +9,12 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.task.TaskExecutor;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.mail.MailException;
 import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -28,9 +27,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * The sender is looked up per call through an {@link ObjectProvider} rather than caught by
  * exception.</p>
  *
- * <p>Work is handed to Boot's auto-configured {@code applicationTaskExecutor}; the calling request
- * thread never waits for SMTP. Every failure that is a mail failure is logged at warn with the
- * purpose and the recipient's domain only — never the link, the token or the relay credentials.</p>
+ * <p>The message is prepared on the calling thread, which is cheap and lets a broken template be
+ * reported as {@link DeliveryOutcome#FAILED}; the relay call is then handed to Boot's
+ * auto-configured {@code applicationTaskExecutor}, so the request thread never waits for SMTP.
+ * A relay failure after hand-off is logged at warn with the purpose and the recipient's domain
+ * only — never the link, the token or the relay credentials — and stops there. The cause is kept
+ * on every failure log record so the stack trace is still available to whoever reads it.</p>
+ *
+ * <p>Message construction lives in {@link MailMessageComposer} and template rendering in
+ * {@link MailContent}; this class only decides whether to send, hands off, and publishes the
+ * outcome.</p>
  */
 @Service
 public class SmtpMailService implements MailService {
@@ -40,24 +46,24 @@ public class SmtpMailService implements MailService {
     private final ObjectProvider<JavaMailSender> mailSenderProvider;
     private final TaskExecutor taskExecutor;
     private final MailContent mailContent;
-    private final String from;
+    private final MailMessageComposer messageComposer;
     private final String inbox;
     private final AtomicBoolean mailDisabledLogged = new AtomicBoolean();
 
     public SmtpMailService(ObjectProvider<JavaMailSender> mailSenderProvider,
                            @Qualifier("applicationTaskExecutor") TaskExecutor taskExecutor,
-                           @Value("${app.mail.from}") String from,
-                           @Value("${app.mail.inbox:dev@lehlo.co.za}") String inbox,
-                           MailContent mailContent) {
+                           MailContent mailContent,
+                           MailMessageComposer messageComposer,
+                           @Value("${app.mail.inbox:dev@lehlo.co.za}") String inbox) {
         this.mailSenderProvider = Objects.requireNonNull(mailSenderProvider, "mailSenderProvider");
         this.taskExecutor = Objects.requireNonNull(taskExecutor, "taskExecutor");
         this.mailContent = Objects.requireNonNull(mailContent, "mailContent");
-        this.from = requireAddress(from, "app.mail.from");
+        this.messageComposer = Objects.requireNonNull(messageComposer, "messageComposer");
         this.inbox = requireAddress(inbox, "app.mail.inbox");
     }
 
     @Override
-    public void sendVerificationEmail(String recipient, String verificationLink, Instant expiresAt) {
+    public DeliveryOutcome sendVerificationEmail(String recipient, String verificationLink, Instant expiresAt) {
         Objects.requireNonNull(recipient, "recipient");
         Objects.requireNonNull(verificationLink, "verificationLink");
         Objects.requireNonNull(expiresAt, "expiresAt");
@@ -65,56 +71,65 @@ public class SmtpMailService implements MailService {
         JavaMailSender sender = mailSenderProvider.getIfAvailable();
         if (sender == null) {
             logMailDisabledOnce();
-            return;
+            return DeliveryOutcome.SKIPPED;
         }
-        taskExecutor.execute(() -> sendVerification(sender, recipient, verificationLink, expiresAt));
+        return handOff(sender, Purpose.VERIFICATION_EMAIL, recipient,
+                () -> messageComposer.verification(sender, recipient,
+                        mailContent.verification(verificationLink, expiresAt, inbox)));
     }
 
     @Override
-    public void sendSiteNotification(String subject, String body) {
+    public DeliveryOutcome sendSiteNotification(String subject, String body) {
         Objects.requireNonNull(subject, "subject");
         Objects.requireNonNull(body, "body");
 
         JavaMailSender sender = mailSenderProvider.getIfAvailable();
         if (sender == null) {
             logMailDisabledOnce();
-            return;
+            return DeliveryOutcome.SKIPPED;
         }
-        taskExecutor.execute(() -> sendNotification(sender, subject, body));
+        return handOff(sender, Purpose.SITE_NOTIFICATION, inbox,
+                () -> messageComposer.notification(sender, inbox, subject, body));
     }
 
-    private void sendVerification(JavaMailSender sender, String recipient, String link, Instant expiresAt) {
+    /**
+     * Prepares the message, then queues the relay call. Both steps can fail synchronously, and
+     * both are reported as {@link DeliveryOutcome#FAILED} instead of thrown.
+     */
+    private DeliveryOutcome handOff(JavaMailSender sender,
+                                    Purpose purpose,
+                                    String recipient,
+                                    MessagePreparation preparation) {
+        MimeMessage message;
         try {
-            MailContent.VerificationMail content = mailContent.verification(link, expiresAt, inbox);
-            MimeMessageHelper helper = newMessage(sender, recipient, true);
-            helper.setSubject(content.subject());
-            helper.setText(content.plainText(), content.html());
-            sender.send(helper.getMimeMessage());
-            log.debug("Sent verification email to {}", maskedDomain(recipient));
-        } catch (MailException | MessagingException | UncheckedIOException ex) {
-            log.warn("Could not send verification email to {}: {}", maskedDomain(recipient), ex.getMessage());
+            message = preparation.prepare();
+        } catch (MessagingException | UncheckedIOException ex) {
+            log.warn("Could not prepare {} for {}; delivery not attempted",
+                    purpose.label(), maskedDomain(recipient), ex);
+            return DeliveryOutcome.FAILED;
         }
-    }
-
-    private void sendNotification(JavaMailSender sender, String subject, String body) {
         try {
-            MimeMessageHelper helper = newMessage(sender, inbox, false);
-            helper.setSubject(subject);
-            helper.setText(body);
-            sender.send(helper.getMimeMessage());
-            log.debug("Sent site notification to {}", maskedDomain(inbox));
-        } catch (MailException | MessagingException ex) {
-            log.warn("Could not send site notification to {}: {}", maskedDomain(inbox), ex.getMessage());
+            taskExecutor.execute(() -> send(sender, message, purpose, recipient));
+        } catch (TaskRejectedException ex) {
+            log.warn("Could not hand off {} for {} to the mail executor",
+                    purpose.label(), maskedDomain(recipient), ex);
+            return DeliveryOutcome.FAILED;
         }
+        return DeliveryOutcome.HANDED_OFF;
     }
 
-    private MimeMessageHelper newMessage(JavaMailSender sender, String recipient, boolean multipart)
-            throws MessagingException {
-        MimeMessage message = sender.createMimeMessage();
-        MimeMessageHelper helper = new MimeMessageHelper(message, multipart, StandardCharsets.UTF_8.name());
-        helper.setFrom(from);
-        helper.setTo(recipient);
-        return helper;
+    /**
+     * Runs on the mail executor. The recipient is reduced to its domain; the subject, body and
+     * link are never logged.
+     */
+    private static void send(JavaMailSender sender, MimeMessage message, Purpose purpose, String recipient) {
+        try {
+            sender.send(message);
+            log.debug("Sent {} to {}", purpose.label(), maskedDomain(recipient));
+        } catch (MailException ex) {
+            log.warn("Could not send {} to {}; not propagated to the caller",
+                    purpose.label(), maskedDomain(recipient), ex);
+        }
     }
 
     private void logMailDisabledOnce() {
@@ -131,9 +146,32 @@ public class SmtpMailService implements MailService {
     }
 
     private static String requireAddress(String value, String property) {
-        if (value == null || value.isBlank()) {
+        Objects.requireNonNull(value, property);
+        if (value.isBlank()) {
             throw new IllegalStateException(property + " must be a non-blank mail address");
         }
         return value.trim();
+    }
+
+    /** A message that is built on the caller's thread and may fail before it is queued. */
+    @FunctionalInterface
+    private interface MessagePreparation {
+        MimeMessage prepare() throws MessagingException;
+    }
+
+    /** Closed set of purposes, used only for logging. */
+    private enum Purpose {
+        VERIFICATION_EMAIL("verification email"),
+        SITE_NOTIFICATION("site notification");
+
+        private final String label;
+
+        Purpose(String label) {
+            this.label = label;
+        }
+
+        String label() {
+            return label;
+        }
     }
 }

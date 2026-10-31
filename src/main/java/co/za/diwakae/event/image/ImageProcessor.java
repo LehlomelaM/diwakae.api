@@ -6,6 +6,8 @@ import com.drew.metadata.Metadata;
 import com.drew.metadata.MetadataException;
 import com.drew.metadata.exif.ExifDirectoryBase;
 import com.drew.metadata.exif.ExifIFD0Directory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -51,6 +53,8 @@ public class ImageProcessor {
     static final long MAX_FILE_BYTES = 10L * 1024 * 1024;
     static final long MAX_PIXELS = 40_000_000L;
 
+    private static final Logger log = LoggerFactory.getLogger(ImageProcessor.class);
+
     private static final String NOT_DECODABLE = "The uploaded file is not a decodable image";
 
     private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of("image/jpeg", "image/png");
@@ -75,7 +79,7 @@ public class ImageProcessor {
         try {
             bytes = file.getBytes();
         } catch (IOException ex) {
-            throw new InvalidImageException("Could not read the uploaded image");
+            throw new InvalidImageException("Could not read the uploaded image", ex);
         }
         if (bytes.length == 0) {
             throw new InvalidImageException("Image file is required");
@@ -90,7 +94,9 @@ public class ImageProcessor {
     ProcessedImage processBytes(byte[] bytes) {
         BufferedImage decoded = decode(bytes);
 
-        BufferedImage oriented = applyOrientation(decoded, readExifOrientation(bytes));
+        BufferedImage oriented = ExifOrientation
+                .fromExifValue(readExifOrientation(bytes))
+                .apply(decoded);
         BufferedImage rgb = flattenToRgb(oriented);
 
         int sourceWidth = rgb.getWidth();
@@ -149,7 +155,7 @@ public class ImageProcessor {
                 reader.dispose();
             }
         } catch (IOException ex) {
-            throw new InvalidImageException(NOT_DECODABLE);
+            throw new InvalidImageException(NOT_DECODABLE, ex);
         }
     }
 
@@ -164,7 +170,8 @@ public class ImageProcessor {
 
     /**
      * EXIF orientation is cosmetic: a file without the tag (PNG, stripped JPEG) or with metadata the
-     * extractor cannot parse is treated as upright instead of being rejected.
+     * extractor cannot parse is treated as upright instead of being rejected. The parse failure is
+     * logged at debug level rather than discarded silently.
      */
     private static int readExifOrientation(byte[] bytes) {
         try {
@@ -174,72 +181,9 @@ public class ImageProcessor {
                 return directory.getInt(ExifDirectoryBase.TAG_ORIENTATION);
             }
         } catch (ImageProcessingException | MetadataException | IOException ex) {
-            // No usable EXIF block: treat the image as upright.
+            log.debug("No usable EXIF orientation; treating the image as upright", ex);
         }
         return 1;
-    }
-
-    private static BufferedImage applyOrientation(BufferedImage source, int orientation) {
-        return switch (orientation) {
-            case 2 -> transform(source, source.getWidth(), source.getHeight(), g -> {
-                g.translate(source.getWidth(), 0);
-                g.scale(-1, 1);
-            });
-            case 3 -> transform(source, source.getWidth(), source.getHeight(), g -> {
-                g.translate(source.getWidth(), source.getHeight());
-                g.rotate(Math.PI);
-            });
-            case 4 -> transform(source, source.getWidth(), source.getHeight(), g -> {
-                g.translate(0, source.getHeight());
-                g.scale(1, -1);
-            });
-            case 5 -> flipHorizontal(rotate90Clockwise(source));
-            case 6 -> rotate90Clockwise(source);
-            case 7 -> flipVertical(rotate90Clockwise(source));
-            case 8 -> transform(source, source.getHeight(), source.getWidth(), g -> {
-                g.translate(0, source.getWidth());
-                g.rotate(-Math.PI / 2);
-            });
-            default -> source;
-        };
-    }
-
-    private static BufferedImage rotate90Clockwise(BufferedImage source) {
-        return transform(source, source.getHeight(), source.getWidth(), g -> {
-            g.translate(source.getHeight(), 0);
-            g.rotate(Math.PI / 2);
-        });
-    }
-
-    private static BufferedImage flipHorizontal(BufferedImage source) {
-        return transform(source, source.getWidth(), source.getHeight(), g -> {
-            g.translate(source.getWidth(), 0);
-            g.scale(-1, 1);
-        });
-    }
-
-    private static BufferedImage flipVertical(BufferedImage source) {
-        return transform(source, source.getWidth(), source.getHeight(), g -> {
-            g.translate(0, source.getHeight());
-            g.scale(1, -1);
-        });
-    }
-
-    private static BufferedImage transform(BufferedImage source, int width, int height,
-                                           java.util.function.Consumer<Graphics2D> transform) {
-        BufferedImage result = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-        Graphics2D graphics = result.createGraphics();
-        try {
-            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-                    RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-            graphics.setRenderingHint(RenderingHints.KEY_RENDERING,
-                    RenderingHints.VALUE_RENDER_QUALITY);
-            transform.accept(graphics);
-            graphics.drawImage(source, 0, 0, null);
-        } finally {
-            graphics.dispose();
-        }
-        return result;
     }
 
     private static BufferedImage flattenToRgb(BufferedImage source) {
@@ -284,7 +228,12 @@ public class ImageProcessor {
     }
 
     private static byte[] encodeJpeg(BufferedImage image) {
-        ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpeg");
+        if (!writers.hasNext()) {
+            throw new MediaStorageException(
+                    "No JPEG encoder is available", new IllegalStateException("JPEG writer missing"));
+        }
+        ImageWriter writer = writers.next();
         ImageWriteParam parameters = writer.getDefaultWriteParam();
         parameters.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
         parameters.setCompressionQuality(JPEG_QUALITY);

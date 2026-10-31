@@ -14,7 +14,9 @@ import java.util.Map;
  * is expected to implement it (one batch call per page, no N+1) once the venue profile exists.</p>
  *
  * <p>Keys are venue <em>profile</em> ids ({@code venue_profiles.id}), the same value stored in
- * {@code events.venue_profile_id} and exposed as {@code EventResponse.venueId}.</p>
+ * {@code events.venue_profile_id} and exposed as {@code EventResponse.venueId}. Each
+ * {@link VenueSummary} carries a non-null {@link VenueSummary#NO_IMAGE} sentinel instead of a null
+ * URL when the profile has no image.</p>
  */
 public interface VenueSummaryProvider {
 
