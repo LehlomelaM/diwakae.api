@@ -2,82 +2,169 @@ package co.za.diwakae.event;
 
 import co.za.diwakae.city.City;
 import co.za.diwakae.city.CityRepository;
-import co.za.diwakae.city.CityService;
-import co.za.diwakae.event.dto.EventDateRangeResponse;
-import co.za.diwakae.event.dto.EventFiltersResponse;
-import co.za.diwakae.event.dto.EventGenreResponse;
+import co.za.diwakae.event.dto.EventPatchRequest;
 import co.za.diwakae.event.dto.EventRequest;
 import co.za.diwakae.event.dto.EventResponse;
 import co.za.diwakae.genre.Genre;
 import co.za.diwakae.genre.GenreRepository;
-import co.za.diwakae.genre.GenreService;
-import co.za.diwakae.user.User;
-import co.za.diwakae.user.UserRepository;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
-import org.springframework.data.jpa.domain.Specification;
-import org.springframework.http.HttpStatus;
+import co.za.diwakae.user.UserAccountService;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+/**
+ * Event writes and the single-event read: create, partial update, delete and detail.
+ *
+ * <p>The public feed lives in {@link EventFeedService}; the image lifecycle lives in
+ * {@link EventImageService}; ownership checks live in {@link EventAccess}; response mapping lives
+ * in {@link EventResponseMapper}. This class owns only the event row's own business rules.</p>
+ */
 @Service
 public class EventService {
 
     private static final ZoneOffset SAST = ZoneOffset.ofHours(2);
     private static final int MAX_GENRES = 3;
-    private static final int MAX_PAGE_SIZE = 50;
 
     private final EventRepository eventRepository;
-    private final UserRepository userRepository;
     private final CityRepository cityRepository;
     private final GenreRepository genreRepository;
-    private final CityService cityService;
-    private final GenreService genreService;
+    private final UserAccountService userAccountService;
+    private final EventAccess eventAccess;
+    private final EventResponseMapper responseMapper;
+    private final EventImageService eventImageService;
+    private final TransactionTemplate transactionTemplate;
 
     public EventService(EventRepository eventRepository,
-                        UserRepository userRepository,
                         CityRepository cityRepository,
                         GenreRepository genreRepository,
-                        CityService cityService,
-                        GenreService genreService) {
-        this.eventRepository = eventRepository;
-        this.userRepository = userRepository;
-        this.cityRepository = cityRepository;
-        this.genreRepository = genreRepository;
-        this.cityService = cityService;
-        this.genreService = genreService;
+                        UserAccountService userAccountService,
+                        EventAccess eventAccess,
+                        EventResponseMapper responseMapper,
+                        EventImageService eventImageService,
+                        PlatformTransactionManager transactionManager) {
+        this.eventRepository = Objects.requireNonNull(eventRepository, "eventRepository");
+        this.cityRepository = Objects.requireNonNull(cityRepository, "cityRepository");
+        this.genreRepository = Objects.requireNonNull(genreRepository, "genreRepository");
+        this.userAccountService = Objects.requireNonNull(
+                userAccountService, "userAccountService");
+        this.eventAccess = Objects.requireNonNull(eventAccess, "eventAccess");
+        this.responseMapper = Objects.requireNonNull(responseMapper, "responseMapper");
+        this.eventImageService = Objects.requireNonNull(eventImageService, "eventImageService");
+        this.transactionTemplate = new TransactionTemplate(
+                Objects.requireNonNull(transactionManager, "transactionManager"));
     }
 
     @Transactional
-    public EventResponse createEvent(EventRequest request, Long venueId) {
-        User venue = userRepository.findById(venueId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated venue not found"));
-        if (request.eventDate().isBefore(OffsetDateTime.now())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "eventDate must be in the future");
-        }
+    public EventResponse createEvent(EventRequest request, Long userId) {
+        requireAccount(userId);
+        eventAccess.requireVenueOwned(request.venueId(), userId);
+        requireFutureDate(request.eventDate());
         City city = cityById(request.cityId());
         List<Genre> genres = resolveGenres(request.genreIds());
 
         Event event = Event.builder()
-                .venue(venue)
+                .venueProfileId(request.venueId())
                 .title(request.title())
                 .description(request.description())
-                .eventDate(request.eventDate().withOffsetSameInstant(SAST))
+                .eventDate(toSast(request.eventDate()))
                 .city(city)
                 .build();
+        attachGenres(event, genres);
 
+        return responseMapper.toResponse(eventRepository.save(event));
+    }
+
+    /** Public detail view used for direct links and by the venue edit form. */
+    @Transactional(readOnly = true)
+    public EventResponse getEvent(Long eventId) {
+        Event event = eventRepository.findWithCityById(eventId)
+                .orElseThrow(EventNotFoundException::new);
+        return responseMapper.toResponse(event);
+    }
+
+    /**
+     * Partial update: an absent field keeps its current value, a present field is validated exactly
+     * like creation. The owner check answers 404 for an event owned by another account's venue page
+     * so the endpoint never confirms that an event the caller cannot change exists.
+     */
+    @Transactional
+    public EventResponse updateEvent(Long eventId, EventPatchRequest request, Long userId) {
+        Event event = eventRepository.findWithCityById(eventId)
+                .orElseThrow(EventNotFoundException::new);
+        eventAccess.requireOwnerOrHide(event, userId);
+        applyPatch(event, request);
+        return responseMapper.toResponse(event);
+    }
+
+    /**
+     * Hard delete of the row, then removal of the image files.
+     *
+     * <p>Order is deliberate: the database commit comes first, file deletion second and best-effort.
+     * If files were removed first and the row delete then rolled back, the surviving rows would point
+     * at missing images - a broken feed. Failing the other way leaves orphaned files on a disk that
+     * nginx can no longer reach through any row, which is logged and harmless; the client still gets
+     * 204 because the event really is gone.</p>
+     */
+    public void deleteEvent(Long eventId, Long userId) {
+        List<String> objectKeys = Objects.requireNonNull(
+                transactionTemplate.execute(status -> {
+                    Event event = eventRepository.findWithImagesById(eventId)
+                            .orElseThrow(EventNotFoundException::new);
+                    eventAccess.requireOwnerOrHide(event, userId);
+                    List<String> keys = event.getImages().stream()
+                            .map(EventImage::getObjectKey)
+                            .toList();
+                    eventRepository.delete(event);
+                    eventRepository.flush();
+                    return keys;
+                }),
+                "deleteEvent transaction returned no result");
+
+        eventImageService.removeStoredFiles(objectKeys);
+    }
+
+    private void applyPatch(Event event, EventPatchRequest request) {
+        if (request.title() != null) {
+            applyTitle(event, request.title());
+        }
+        if (request.description() != null) {
+            event.setDescription(request.description());
+        }
+        if (request.eventDate() != null) {
+            applyDate(event, request.eventDate());
+        }
+        if (request.cityId() != null) {
+            event.setCity(cityById(request.cityId()));
+        }
+        if (request.genreIds() != null) {
+            replaceGenres(event, resolveGenres(request.genreIds()));
+        }
+    }
+
+    private static void applyTitle(Event event, String title) {
+        if (title.isBlank()) {
+            throw new InvalidEventException("title: must not be blank");
+        }
+        event.setTitle(title);
+    }
+
+    private static void applyDate(Event event, OffsetDateTime eventDate) {
+        requireFutureDate(eventDate);
+        event.setEventDate(toSast(eventDate));
+    }
+
+    private static void attachGenres(Event event, List<Genre> genres) {
         for (int i = 0; i < genres.size(); i++) {
             event.getGenres().add(EventGenre.builder()
                     .event(event)
@@ -85,49 +172,19 @@ public class EventService {
                     .position(i + 1)
                     .build());
         }
-
-        return toResponse(eventRepository.save(event));
     }
 
-    @Transactional(readOnly = true)
-    public Page<EventResponse> getEvents(int page, int size, EventFilter filter) {
-        int safePage = Math.max(page, 0);
-        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
-        PageRequest pageRequest = PageRequest.of(safePage, safeSize, Sort.by("eventDate").ascending());
-        Specification<Event> specification = Specification.where(filter.toSpecification());
-        return eventRepository.findAll(specification, pageRequest).map(this::toResponse);
-    }
-
-    @Transactional(readOnly = true)
-    public EventFiltersResponse getFilters() {
-        return new EventFiltersResponse(
-                genreService.getGenres(),
-                cityService.getCities(),
-                dateRange());
-    }
-
-    private EventDateRangeResponse dateRange() {
-        OffsetDateTime from = eventRepository.findMinEventDate();
-        OffsetDateTime to = eventRepository.findMaxEventDate();
-        if (from == null && to == null) {
-            return null;
-        }
-        return new EventDateRangeResponse(normalize(from), normalize(to));
+    private void replaceGenres(Event event, List<Genre> genres) {
+        event.getGenres().clear();
+        // Flush the orphan deletes before inserting the replacements: event_genres is unique on
+        // (event_id, position) and (event_id, genre_id), and Hibernate may otherwise insert the new
+        // links before deleting the old ones and collide with the rows being replaced.
+        eventRepository.saveAndFlush(event);
+        attachGenres(event, genres);
     }
 
     private List<Genre> resolveGenres(List<Long> genreIds) {
-        // Bean Validation (@NotEmpty on EventRequest) catches this at the controller first; this guard
-        // is defense-in-depth so directory callers cannot create a genre-less event either.
-        if (genreIds == null || genreIds.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "An event must have at least one genre");
-        }
-        if (genreIds.size() > MAX_GENRES) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "An event may have at most " + MAX_GENRES + " genres");
-        }
-        if (new HashSet<>(genreIds).size() != genreIds.size()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Duplicate genre ids are not allowed");
-        }
+        validateGenreIds(genreIds);
 
         Map<Long, Genre> byId = genreRepository.findAllById(genreIds).stream()
                 .collect(Collectors.toMap(Genre::getId, Function.identity()));
@@ -136,50 +193,44 @@ public class EventService {
         for (Long genreId : genreIds) {
             Genre genre = byId.get(genreId);
             if (genre == null) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown genre id: " + genreId);
+                throw new InvalidEventException("Unknown genre id: " + genreId);
             }
             ordered.add(genre);
         }
         return ordered;
     }
 
+    private static void validateGenreIds(List<Long> genreIds) {
+        // Bean Validation (@NotEmpty on EventRequest) catches this at the controller first; this guard
+        // is defense-in-depth so directory callers cannot create a genre-less event either.
+        if (genreIds == null || genreIds.isEmpty()) {
+            throw new InvalidEventException("An event must have at least one genre");
+        }
+        if (genreIds.size() > MAX_GENRES) {
+            throw new InvalidEventException("An event may have at most " + MAX_GENRES + " genres");
+        }
+        if (new HashSet<>(genreIds).size() != genreIds.size()) {
+            throw new InvalidEventException("Duplicate genre ids are not allowed");
+        }
+    }
+
+    private void requireAccount(Long userId) {
+        userAccountService.findById(userId)
+                .orElseThrow(VenueAccountMissingException::new);
+    }
+
     private City cityById(Long cityId) {
         return cityRepository.findById(cityId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown city id: " + cityId));
+                .orElseThrow(() -> new InvalidEventException("Unknown city id: " + cityId));
     }
 
-    private EventResponse toResponse(Event event) {
-        User venue = event.getVenue();
-        City city = event.getCity();
-
-        List<EventGenreResponse> genres = event.getGenres().stream()
-                .sorted(Comparator.comparingInt(EventGenre::getPosition))
-                .map(link -> new EventGenreResponse(
-                        link.getGenre().getId(),
-                        link.getGenre().getName(),
-                        link.getPosition()))
-                .toList();
-
-        EventGenreResponse mainGenre = genres.stream()
-                .filter(genre -> genre.position() == 1)
-                .findFirst()
-                .orElse(null);
-
-        return new EventResponse(
-                event.getId(),
-                event.getTitle(),
-                event.getDescription(),
-                event.getEventDate().withOffsetSameInstant(SAST),
-                city.getId(),
-                city.getName(),
-                venue.getId(),
-                venue.getEmail(),
-                venue.getName(),
-                genres,
-                mainGenre);
+    private static void requireFutureDate(OffsetDateTime eventDate) {
+        if (eventDate.isBefore(OffsetDateTime.now())) {
+            throw new InvalidEventException("eventDate must be in the future");
+        }
     }
 
-    private OffsetDateTime normalize(OffsetDateTime dateTime) {
-        return dateTime == null ? null : dateTime.withOffsetSameInstant(SAST);
+    private static OffsetDateTime toSast(OffsetDateTime dateTime) {
+        return dateTime.withOffsetSameInstant(SAST);
     }
 }

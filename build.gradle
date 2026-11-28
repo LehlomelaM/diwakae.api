@@ -1,5 +1,9 @@
 import org.springframework.boot.gradle.tasks.bundling.BootJar
 
+// Dependency vulnerability scanning (OWASP Dependency-Check) runs in CI
+// (.github/workflows/ci.yml), not in `check`, so local builds stay offline and fast.
+// See Phase 10 of src/docs/deployment.md.
+
 plugins {
 	id 'java'
 	id 'org.springframework.boot' version '4.1.1'
@@ -34,9 +38,15 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-security'
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	// Verification mail (MVP2). Version is managed by the Boot BOM. Boot only creates a
+	// JavaMailSender bean when spring.mail.host is set, so dev (no host) gets no sender at all.
+	implementation 'org.springframework.boot:spring-boot-starter-mail'
 	// Boot 4 moved Flyway auto-configuration into the spring-boot-flyway module, pulled in by this
 	// starter. Raw org.flywaydb:flyway-core alone never activates FlywayAutoConfiguration.
 	implementation 'org.springframework.boot:spring-boot-starter-flyway'
+	// Reads EXIF orientation (and other metadata) from uploaded event images before generating
+	// the 480/960/1600 px JPEG variants. Current stable on Maven Central.
+	implementation 'com.drewnoakes:metadata-extractor:2.21.0'
 	implementation 'io.jsonwebtoken:jjwt-api:0.12.6'
 
 	runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.12.6'
@@ -45,10 +55,7 @@ dependencies {
 	runtimeOnly 'com.h2database:h2'
 	runtimeOnly 'org.springframework.boot:spring-boot-h2console'
 	runtimeOnly 'org.postgresql:postgresql'
-	compileOnly 'org.projectlombok:lombok'
-	
-	annotationProcessor 'org.projectlombok:lombok'
-	
+
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
 	testImplementation 'org.springframework.security:spring-security-test'
 	testImplementation 'org.springframework.restdocs:spring-restdocs-mockmvc:4.0.1'
@@ -58,9 +65,7 @@ dependencies {
 	testImplementation 'org.springframework.boot:spring-boot-testcontainers'
 	testImplementation 'org.testcontainers:testcontainers-postgresql'
 	testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
-	testCompileOnly 'org.projectlombok:lombok'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-	testAnnotationProcessor 'org.projectlombok:lombok'
 
 	asciidoctorExt 'org.springframework.restdocs:spring-restdocs-asciidoctor:4.0.1'
 
@@ -114,6 +119,13 @@ tasks.register('verifyBootJar') {
 			'BOOT-INF/classes/db/migration/V1__baseline.sql',
 			'BOOT-INF/classes/db/migration/V2__seed_reference_data.sql',
 			'BOOT-INF/classes/db/migration/V3__normalize_user_emails.sql',
+			'BOOT-INF/classes/db/migration/V4__event_images.sql',
+			'BOOT-INF/classes/db/migration/V5__venue_profiles.sql',
+			'BOOT-INF/classes/db/migration/V6__email_verification.sql',
+			'BOOT-INF/classes/db/migration/V7__events_event_date_index.sql',
+			'BOOT-INF/classes/db/migration/V8__contact_messages.sql',
+			'BOOT-INF/classes/db/migration/V9__venue_profile_multi.sql',
+			'BOOT-INF/classes/db/migration/V10__events_require_venue_profile.sql',
 		]
 		def missing = []
 		if (!entries.any { it ==~ /BOOT-INF\/lib\/spring-boot-flyway-.*\.jar/ }) {
@@ -131,7 +143,7 @@ tasks.register('verifyBootJar') {
 					'Flyway auto-configuration ships in spring-boot-flyway (spring-boot-starter-flyway); ' +
 					'migrations live in src/main/resources/db/migration.')
 		}
-		logger.lifecycle("verifyBootJar: ${archiveFile.get().asFile.name} contains spring-boot-flyway and V1-V3 migrations")
+		logger.lifecycle("verifyBootJar: ${archiveFile.get().asFile.name} contains spring-boot-flyway and V1-V10 migrations")
 	}
 }
 

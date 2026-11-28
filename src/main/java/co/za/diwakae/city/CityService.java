@@ -1,11 +1,11 @@
 package co.za.diwakae.city;
 
 import co.za.diwakae.city.dto.CityResponse;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Objects;
 
 @Service
 public class CityService {
@@ -13,12 +13,12 @@ public class CityService {
     private final CityRepository cityRepository;
 
     public CityService(CityRepository cityRepository) {
-        this.cityRepository = cityRepository;
+        this.cityRepository = Objects.requireNonNull(cityRepository, "cityRepository");
     }
 
     @Transactional(readOnly = true)
     public List<CityResponse> getCities() {
-        return cityRepository.findAll(Sort.by("name").ascending()).stream()
+        return cityRepository.findAllByOrderByNameAsc().stream()
                 .map(this::toResponse)
                 .toList();
     }

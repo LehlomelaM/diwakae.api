@@ -16,7 +16,7 @@ class CorsConfigurationTest {
 
     private static CorsConfiguration configFor(List<String> allowedOrigins, List<String> allowedOriginPatterns) {
         UrlBasedCorsConfigurationSource source =
-                SecurityConfig.buildCorsConfigurationSource(allowedOrigins, allowedOriginPatterns);
+                CorsConfig.buildCorsConfigurationSource(allowedOrigins, allowedOriginPatterns);
         return source.getCorsConfigurations().get("/**");
     }
 
@@ -48,5 +48,14 @@ class CorsConfigurationTest {
         assertThat(configuration.getAllowedOriginPatterns())
                 .containsExactly("http://localhost:*")
                 .doesNotContain("*");
+    }
+
+    @Test
+    void allowedMethods_includePutForImageReordering() {
+        CorsConfiguration configuration =
+                configFor(List.of("http://localhost:5173"), List.of());
+
+        assertThat(configuration.getAllowedMethods())
+                .containsExactly("GET", "POST", "PATCH", "PUT", "DELETE");
     }
 }

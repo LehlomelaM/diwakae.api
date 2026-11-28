@@ -7,14 +7,14 @@ To build a functional event board where venues can create accounts to post event
 ## 1. Core Features (Scope)
 
 * **Authentication:** Users can register and log in as either a `VENUE` or a `USER`.
-* **Venue Actions:** Create an event (Title, description, date, city).
+* **Venue Actions:** Create an event (Title, description, date, city) and manage its images: upload and remove up to 3 venue-owned images per event (for MVP, "replace" means delete the old image and upload a new one). Images are resized/re-encoded server-side into 480/960/1600 px JPEG variants.
 * **User Actions:** View a public feed of all upcoming events.
 
 ---
 
 ## 2. Database Schema (PostgreSQL)
 
-You will need three main tables for this MVP: `users`, `cities`, and `events`.
+You will need four main tables for this MVP: `users`, `cities`, `events`, and `event_images`.
 
 **Table: `users`**
 
@@ -40,6 +40,20 @@ The following cities are loaded on startup: `Cape Town`, `Johannesburg`, `Durban
 * `description` (Text)
 * `event_date` (Timestamp in UTC)
 * `city_id` (Foreign Key pointing to `cities.id`)
+
+**Table: `event_images`**
+
+* `id` (Primary Key)
+* `event_id` (Foreign Key pointing to `events.id`, `ON DELETE CASCADE`)
+* `object_key` (String; extension-less base key of the stored image variants)
+* `position` (Smallint 1..3; unique per event)
+* `width`, `height` (Integer; dimensions of the uploaded source image after EXIF orientation is applied)
+* `created_at` (Timestamp)
+
+Each event has at most 3 images, owned by the venue that owns the event. The server downscales the
+upload into up to three progressive JPEG variants (480, 960 and 1600 px wide, never upscaled),
+applies EXIF orientation, strips metadata and stores them on local disk. `EventResponse.images`
+exposes the images, their positions/dimensions and the relative variant URLs.
 
 ---
 
@@ -73,6 +87,8 @@ src/main/java/com/eventapp/
     POST /api/auth/register (Creates a new user/venue)
     POST /api/auth/login (Verifies password, returns a JWT token)
     POST /api/events (Protected route: Only logged-in VENUE can create an event)
+    POST /api/events/{eventId}/images (Protected route: owning VENUE uploads an event image)
+    DELETE /api/events/{eventId}/images/{imageId} (Protected route: owning VENUE removes an event image)
     GET /api/events (Public route: Returns a list of all events)
     GET /api/cities (Public route: Returns a list of cities)
 

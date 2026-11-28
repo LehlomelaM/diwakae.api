@@ -24,7 +24,14 @@ class FlywayWiringTest {
     private static final List<String> MIGRATIONS = List.of(
             "db/migration/V1__baseline.sql",
             "db/migration/V2__seed_reference_data.sql",
-            "db/migration/V3__normalize_user_emails.sql");
+            "db/migration/V3__normalize_user_emails.sql",
+            "db/migration/V4__event_images.sql",
+            "db/migration/V5__venue_profiles.sql",
+            "db/migration/V6__email_verification.sql",
+            "db/migration/V7__events_event_date_index.sql",
+            "db/migration/V8__contact_messages.sql",
+            "db/migration/V9__venue_profile_multi.sql",
+            "db/migration/V10__events_require_venue_profile.sql");
 
     @Test
     void flywayAutoConfiguration_isOnTheClasspath() {
@@ -37,6 +44,7 @@ class FlywayWiringTest {
     @Test
     void versionedMigrations_areOnTheClasspath() {
         ClassLoader classLoader = getClass().getClassLoader();
+        assertThat(MIGRATIONS).hasSize(10);
         assertThat(MIGRATIONS).allSatisfy(migration ->
                 assertThat(classLoader.getResource(migration))
                         .as("classpath resource %s", migration)

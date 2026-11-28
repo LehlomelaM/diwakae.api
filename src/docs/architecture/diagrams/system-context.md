@@ -24,9 +24,9 @@ flowchart TB
 
 | Actor | Role | What they do | Where it is enforced |
 |---|---|---|---|
-| Partygoer | `USER` | Register/login, browse and filter the public feed | Registration role comes from `RegisterRequest.role` (`auth/dto/RegisterRequest.java:18`); the feed is public (`config/SecurityConfig.java:34`) |
-| Venue | `VENUE` | Everything a partygoer can, plus create events | `POST /api/events` requires the `VENUE` role (`config/SecurityConfig.java:38`) |
-| Uptime monitor | external service | Polls `GET /actuator/health` over HTTPS and alerts when the API stops answering `UP` | Publicly permitted (`config/SecurityConfig.java:40-42`); only the health endpoint is exposed (`application.properties:5-6`) |
+| Partygoer | `USER` | Register/login, browse and filter the public feed | Registration role comes from `RegisterRequest.role` (`auth/dto/RegisterRequest.java:18`); the feed is public (`config/SecurityConfig.java:111-118`) |
+| Venue | `VENUE` | Everything a partygoer can, plus create events | `POST /api/events` requires the `VENUE` role (`config/SecurityConfig.java:130-142`) |
+| Uptime monitor | external service | Polls `GET /actuator/health` over HTTPS and alerts when the API stops answering `UP` | Publicly permitted (`config/SecurityConfig.java:166-172`); only the health endpoint is exposed (`application.properties:5-6`) |
 
 ## Notes
 

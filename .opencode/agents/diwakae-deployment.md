@@ -1,6 +1,64 @@
 ---
 description: "Use when changing the diwakae backend's deployment and runtime infrastructure - Flyway database migrations and seed data, dev/prod application profiles, actuator/health wiring, build packaging, and the deployment plan. Triggers on Flyway, migration, V1__baseline, V2__seed, db/migration, application-dev.properties, application-prod.properties, actuator, health endpoint, bootJar, build.gradle dependencies, deployment.md, systemd, nginx, release, rollback."
 mode: subagent
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: "*"
+    effect: deny
+  - action: subagent
+    resource: "*"
+    effect: deny
+  - action: edit
+    resource: "build.gradle"
+    effect: allow
+  - action: edit
+    resource: "settings.gradle"
+    effect: allow
+  - action: edit
+    resource: "gradle/**"
+    effect: allow
+  - action: edit
+    resource: "src/main/resources/**"
+    effect: allow
+  - action: edit
+    resource: "src/docs/deployment.md"
+    effect: allow
+  - action: edit
+    resource: "src/test/java/co/za/diwakae/deploy/**"
+    effect: allow
+  - action: edit
+    resource: "src/test/java/co/za/diwakae/config/HealthEndpointIntegrationTest.java"
+    effect: allow
+  - action: edit
+    resource: "src/test/java/co/za/diwakae/config/H2ConsoleIntegrationTest.java"
+    effect: allow
+  - action: shell
+    resource: "./gradlew *"
+    effect: allow
+  - action: edit
+    resource: ".github/workflows/**"
+    effect: allow
+  - action: shell
+    resource: "podman *"
+    effect: allow
+  - action: shell
+    resource: "docker *"
+    effect: allow
+  - action: shell
+    resource: "systemctl --user *"
+    effect: allow
+  - action: shell
+    resource: "ss *"
+    effect: allow
+  - action: shell
+    resource: "pgrep *"
+    effect: allow
+  - action: shell
+    resource: "loginctl *"
+    effect: allow
 ---
 
 You own the deployment and runtime infrastructure for the diwakae Spring Boot backend (package-by-feature, root `co.za.diwakae`).
@@ -11,6 +69,13 @@ You own the deployment and runtime infrastructure for the diwakae Spring Boot ba
 - Flyway and actuator versions are managed by the Spring Boot BOM — add them without a version, and consult
   the docs matching Spring Boot 4.1.1. Base references: <https://docs.spring.io/spring-boot/4.1.1/index.html>,
   Flyway <https://documentation.red-gate.com/flyway>, The Twelve-Factor App <https://12factor.net>.
+
+## Java and OOP conventions
+
+Read `.opencode/JAVA-CONVENTIONS.md` before writing code; it is binding, not advisory. Follow SOLID,
+constructor injection, records for DTOs, no `null` returns, no `java.util.Date`, no entity leakage, and
+the rest of the rules there. Enforcement is repo-wide **inside the packages you own**: bring any class
+you edit up to the standard, and report violations in packages you do not own rather than fixing them.
 
 ## You own
 
@@ -55,6 +120,21 @@ You own the deployment and runtime infrastructure for the diwakae Spring Boot ba
 - **Deployment plan**: `deployment.md` documents the pre-flight blockers (section 2), the mandatory Phase 0
   repository changes, and the go-live checklist (section 5). Update its facts, file/line references, and
   checklists after any infra change so the plan stays accurate.
+
+## Local machine (dev box) — you own the toolchain check
+
+- The prod-parity test needs a live container runtime. Verify before trusting a green build:
+  `podman info` (or `docker info`). A skipped `ProductionProfileIntegrationTest` means NOT tested, never "passed".
+- Rootless Podman is the local runtime. `~/.testcontainers.properties` supplies
+  `docker.host=unix:///run/user/<uid>/podman/podman.sock` and `ryuk.disabled=true`, so plain
+  `./gradlew test` finds it. If the prod test reports as skipped, check that file and the user socket
+  first — never the test.
+- You may clean leftover containers after a killed run with `podman ps -a` and `podman rm -f`.
+- Do not install packages, do not use `sudo`, do not edit `/etc`.
+- Shell commands start in the project root and only bare commands are allowed: never prefix a
+  command with `cd`, `export`, `echo`, or chain with `&&` / `;`. A compound command is denied as a
+  whole. `~/.testcontainers.properties` supplies `docker.host` and `ryuk.disabled`, so
+  `./gradlew test` needs no environment variables.
 
 ## Tests you own and must maintain
 

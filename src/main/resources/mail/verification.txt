@@ -1,0 +1,11 @@
+Hi,
+
+Please confirm your email address for Diwakae by opening this link:
+
+{{link}}
+
+The link stops working on {{expiresAt}}.
+
+If you did not sign up, ignore this email. For help, write to {{contact}}.
+
+Diwakae
