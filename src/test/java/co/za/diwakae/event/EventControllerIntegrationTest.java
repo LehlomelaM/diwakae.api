@@ -30,6 +30,7 @@ import org.springframework.restdocs.payload.FieldDescriptor;
 import org.springframework.restdocs.payload.JsonFieldType;
 import org.springframework.restdocs.request.ParameterDescriptor;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -88,6 +89,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
+@ActiveProfiles("dev")
 @ExtendWith(RestDocumentationExtension.class)
 class EventControllerIntegrationTest {
 
@@ -471,6 +473,21 @@ class EventControllerIntegrationTest {
     }
 
     @Test
+    void createEvent_returns400ForDescriptionLongerThan5000Characters() throws Exception {
+        String longDescription = "x".repeat(5001);
+        mockMvc.perform(post("/api/events")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Live Amapiano Night\",\"description\":\"" + longDescription
+                                + "\",\"cityId\":" + city.getId() + ",\"venueId\":" + VENUE_PROFILE_ID
+                                + ",\"eventDate\":\"" + iso(at(1)) + "\",\"genreIds\":["
+                                + amapiano.getId() + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("description")))
+                .andExpect(jsonPath("$.message").value(containsString("5000")));
+    }
+
+    @Test
     void createEvent_returns400ForMissingCityId() throws Exception {
         mockMvc.perform(post("/api/events")
                         .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
@@ -616,7 +633,7 @@ class EventControllerIntegrationTest {
                 .andDo(document("events-create-success",
                         requestFields(
                                 fieldWithPath("title").description("Event title, at most 255 characters"),
-                                fieldWithPath("description").description("Optional event description").optional(),
+                                fieldWithPath("description").description("Optional event description, at most 5000 characters").optional(),
                                 fieldWithPath("eventDate").description("ISO 8601 offset date-time; must be in the future, normalized to SAST `+02:00`"),
                                 fieldWithPath("cityId").description("Identifier of the city where the event takes place"),
                                 fieldWithPath("venueId").description("Identifier of the caller's venue page (`venue_profiles.id`); the caller must own it"),
@@ -744,7 +761,7 @@ class EventControllerIntegrationTest {
                 .andExpect(jsonPath("$.variants[2].height").value(800))
                 .andDo(document("events-images-upload",
                         pathParameters(parameterWithName("eventId").description("Identifier of the event the image belongs to")),
-                        requestParts(partWithName("file").description("JPEG or PNG image, at most 10MB and 40 megapixels")),
+                        requestParts(partWithName("file").description("JPEG or PNG image, at most 10MB and 25 megapixels")),
                         responseFields(EVENT_IMAGE_RESPONSE)));
 
         List<EventImage> stored = eventImageRepository.findAll();
@@ -1435,7 +1452,7 @@ class EventControllerIntegrationTest {
                         pathParameters(parameterWithName("eventId").description("Identifier of the event")),
                         requestFields(
                                 fieldWithPath("title").description("New title, at most 255 characters; omit or send null to keep the current value").optional(),
-                                fieldWithPath("description").description("New description; omit or send null to keep the current value").optional(),
+                                fieldWithPath("description").description("New description, at most 5000 characters; omit or send null to keep the current value").optional(),
                                 fieldWithPath("eventDate").description("New ISO 8601 offset date-time; must be in the future, normalized to SAST `+02:00`").optional(),
                                 fieldWithPath("cityId").description("Identifier of the new city").optional().type(JsonFieldType.NUMBER),
                                 fieldWithPath("genreIds").description("Replacement ordered genre ids (1 to 3); position 1 is the main genre").optional()),
@@ -1513,6 +1530,19 @@ class EventControllerIntegrationTest {
                         .content("{\"title\":\"   \"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("title")));
+    }
+
+    @Test
+    void patchEvent_returns400ForDescriptionLongerThan5000Characters() throws Exception {
+        Event saved = eventRepository.save(withGenres(event("Old Title", at(2)), amapiano));
+
+        mockMvc.perform(patch("/api/events/{eventId}", saved.getId())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(venueToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"description\":\"" + "x".repeat(5001) + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("description")))
+                .andExpect(jsonPath("$.message").value(containsString("5000")));
     }
 
     @Test

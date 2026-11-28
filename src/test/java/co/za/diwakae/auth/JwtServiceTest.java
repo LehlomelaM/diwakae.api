@@ -12,6 +12,7 @@ import org.springframework.mock.env.MockEnvironment;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -21,8 +22,20 @@ class JwtServiceTest {
 
     private static final String SECRET = "test-secret-key-at-least-32-bytes-long-1234567890";
     private static final String PLACEHOLDER_SECRET = "change-me-32-bytes-minimum-secret-key-here";
-    private static final long EXPIRATION_MS = 86_400_000L;
-    private static final Instant ISSUED_AT = Instant.parse("2026-10-31T12:00:00Z");
+
+    /**
+     * Deliberately local rather than read from {@code app.jwt.expiration-ms}: these tests pass a
+     * lifetime straight to the constructor and prove {@link JwtService} honours it. Mirroring the
+     * current property keeps the arithmetic familiar without coupling the unit test to config.
+     */
+    private static final long EXPIRATION_MS = 7_200_000L;
+
+    /**
+     * Captured once per test (JUnit creates a new instance per method) and truncated to seconds
+     * because the JWT format stores {@code iat}/{@code exp} as numeric seconds. Using the wall
+     * clock avoids a fixed date silently ageing into an expired token.
+     */
+    private final Instant issuedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
 
     private final MockEnvironment environment = new MockEnvironment();
     private final JwtService jwtService = new JwtService(SECRET, EXPIRATION_MS, environment);
@@ -58,24 +71,24 @@ class JwtServiceTest {
 
     @Test
     void generateToken_stampsTheSuppliedInstantAsIssuedAtAndExpiration() {
-        String token = jwtService.generateToken(user(), ISSUED_AT);
+        String token = jwtService.generateToken(user(), issuedAt);
 
         Claims claims = claimsOf(token);
 
-        assertThat(claims.getIssuedAt().toInstant()).isEqualTo(ISSUED_AT);
-        assertThat(claims.getExpiration().toInstant()).isEqualTo(ISSUED_AT.plusMillis(EXPIRATION_MS));
+        assertThat(claims.getIssuedAt().toInstant()).isEqualTo(issuedAt);
+        assertThat(claims.getExpiration().toInstant()).isEqualTo(issuedAt.plusMillis(EXPIRATION_MS));
     }
 
     @Test
     void generateToken_producesTheSameBytesAsThePreviousDateBasedBuilder() {
-        String actual = jwtService.generateToken(user(), ISSUED_AT);
+        String actual = jwtService.generateToken(user(), issuedAt);
 
         String expected = Jwts.builder()
                 .subject("venue@example.com")
                 .claim(JwtClaim.ROLE.getKey(), Role.VENUE.name())
                 .claim(JwtClaim.UID.getKey(), 1L)
-                .issuedAt(JwtClaimTimes.issuedAt(ISSUED_AT))
-                .expiration(JwtClaimTimes.expiration(ISSUED_AT.plusMillis(EXPIRATION_MS)))
+                .issuedAt(JwtClaimTimes.issuedAt(issuedAt))
+                .expiration(JwtClaimTimes.expiration(issuedAt.plusMillis(EXPIRATION_MS)))
                 .signWith(key())
                 .compact();
 
@@ -121,8 +134,8 @@ class JwtServiceTest {
         String token = Jwts.builder()
                 .subject("venue@example.com")
                 .claim(JwtClaim.ROLE.getKey(), Role.VENUE.name())
-                .issuedAt(JwtClaimTimes.issuedAt(ISSUED_AT))
-                .expiration(JwtClaimTimes.expiration(ISSUED_AT.plusMillis(EXPIRATION_MS)))
+                .issuedAt(JwtClaimTimes.issuedAt(issuedAt))
+                .expiration(JwtClaimTimes.expiration(issuedAt.plusMillis(EXPIRATION_MS)))
                 .signWith(key())
                 .compact();
 
@@ -135,8 +148,8 @@ class JwtServiceTest {
                 .subject("venue@example.com")
                 .claim(JwtClaim.ROLE.getKey(), "ADMIN")
                 .claim(JwtClaim.UID.getKey(), 1L)
-                .issuedAt(JwtClaimTimes.issuedAt(ISSUED_AT))
-                .expiration(JwtClaimTimes.expiration(ISSUED_AT.plusMillis(EXPIRATION_MS)))
+                .issuedAt(JwtClaimTimes.issuedAt(issuedAt))
+                .expiration(JwtClaimTimes.expiration(issuedAt.plusMillis(EXPIRATION_MS)))
                 .signWith(key())
                 .compact();
 
@@ -149,8 +162,8 @@ class JwtServiceTest {
                 .subject("venue@example.com")
                 .claim(JwtClaim.ROLE.getKey(), Role.USER.name())
                 .claim(JwtClaim.UID.getKey(), "42")
-                .issuedAt(JwtClaimTimes.issuedAt(ISSUED_AT))
-                .expiration(JwtClaimTimes.expiration(ISSUED_AT.plusMillis(EXPIRATION_MS)))
+                .issuedAt(JwtClaimTimes.issuedAt(issuedAt))
+                .expiration(JwtClaimTimes.expiration(issuedAt.plusMillis(EXPIRATION_MS)))
                 .signWith(key())
                 .compact();
 

@@ -1,14 +1,14 @@
 package co.za.diwakae.user;
 
-import co.za.diwakae.common.ErrorMessages;
-import co.za.diwakae.common.exception.ConflictException;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.Locale;
@@ -45,10 +45,17 @@ public class UserAccountService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
+    private final TransactionTemplate insertTransactionTemplate;
 
-    public UserAccountService(UserRepository userRepository, PasswordEncoder passwordEncoder) {
+    public UserAccountService(UserRepository userRepository,
+                              PasswordEncoder passwordEncoder,
+                              PlatformTransactionManager transactionManager) {
         this.userRepository = Objects.requireNonNull(userRepository, "userRepository");
         this.passwordEncoder = Objects.requireNonNull(passwordEncoder, "passwordEncoder");
+        this.insertTransactionTemplate = new TransactionTemplate(
+                Objects.requireNonNull(transactionManager, "transactionManager"));
+        this.insertTransactionTemplate.setPropagationBehavior(
+                TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     /** Looks up an account by its email, normalised the same way {@link #register} normalises it. */
@@ -64,18 +71,42 @@ public class UserAccountService {
     }
 
     /**
-     * Creates an unverified account. A duplicate email is a {@link ConflictException}, whether the
-     * row already existed or a concurrent insert won the race for the unique index.
+     * Creates an unverified account, or reports that the address is already registered.
+     *
+     * <p>Returns the created account when the insert succeeds. When the address already exists,
+     * whether the row was there before or a concurrent insert won the race for the unique index,
+     * returns {@link Optional#empty()} and creates or changes nothing. The caller cannot tell a new
+     * signup from an existing address; that is deliberate, so registration cannot be used to
+     * discover which addresses have accounts.</p>
+     *
+     * <p>The insert runs in its own {@link TransactionDefinition#PROPAGATION_REQUIRES_NEW}
+     * transaction, suspended from the caller's transaction. A unique-constraint violation then rolls
+     * back only that attempt, so the caller's transaction is not poisoned and the commit cannot fail
+     * with {@code UnexpectedRollbackException}. A {@link TransactionTemplate} is used instead of
+     * {@code @Transactional} on a private helper because a self-invoked annotated method bypasses the
+     * Spring proxy, and it matches the explicit transaction style used by {@code EventService}. No
+     * other row is written in that transaction, so a rollback loses only the failed insert.</p>
      *
      * @param passwordHash an already encoded password, produced by the caller's
      *                     {@code PasswordEncoder}; use {@link #authenticate} to check a raw password
+     * @return the new account, or empty when the address was already registered
      */
     @Transactional
-    public User register(String email, String name, String passwordHash, Role role) {
+    public Optional<User> register(String email, String name, String passwordHash, Role role) {
         String normalizedEmail = normalizeEmail(email);
-        rejectDuplicateEmail(normalizedEmail);
+        if (userRepository.existsByEmail(normalizedEmail)) {
+            log.info("registration for an existing address");
+            return Optional.empty();
+        }
         User account = User.createAccount(normalizedEmail, name, passwordHash, role, Instant.now());
-        return saveNewAccount(account, normalizedEmail);
+        try {
+            User saved = insertTransactionTemplate.execute(status -> userRepository.save(account));
+            return Optional.of(Objects.requireNonNull(saved, "saved account"));
+        } catch (DataIntegrityViolationException e) {
+            // Lost the race between existsByEmail and the insert: the unique index rejected it.
+            log.warn("unique constraint rejected a concurrent insert");
+            return Optional.empty();
+        }
     }
 
     /**
@@ -107,23 +138,6 @@ public class UserAccountService {
         Objects.requireNonNull(user, "user");
         user.markVerified(Instant.now());
         userRepository.save(user);
-    }
-
-    private void rejectDuplicateEmail(String email) {
-        if (userRepository.existsByEmail(email)) {
-            log.warn("Registration attempt for already-registered email {}", email);
-            throw new ConflictException(ErrorMessages.EMAIL_ALREADY_REGISTERED);
-        }
-    }
-
-    private User saveNewAccount(User account, String email) {
-        try {
-            return userRepository.save(account);
-        } catch (DataIntegrityViolationException e) {
-            // Lost the race between existsByEmail and the insert: the unique index rejected it.
-            log.warn("Registration attempt for email {} lost a race; unique constraint rejected it", email);
-            throw new ConflictException(ErrorMessages.EMAIL_ALREADY_REGISTERED, e);
-        }
     }
 
     private static String normalizeEmail(String email) {

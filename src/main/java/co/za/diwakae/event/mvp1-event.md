@@ -81,7 +81,7 @@ Sources: `mvp1-specification.md`, `src/docs/API.md`.
       delete. A different venue gets `403`; an unknown event gets `404`.
 - [ ] Uploads accept `image/jpeg` or `image/png` only. The declared type is an allow-list check
       (`415` otherwise) and the bytes are decoded as well; corrupt/undecodable images and images
-      over 40 megapixels return `400`, and files over 10MB return `413`.
+      over 25 megapixels return `400`, and files over 10MB return `413`.
 - [ ] The server applies EXIF orientation, flattens PNG transparency onto white, downscales with
       high-quality interpolation and re-encodes progressive JPEG at quality ~0.8, stripping all
       metadata.

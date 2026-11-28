@@ -48,10 +48,10 @@ statuses are:
 
 * `400` -- validation failures (the `message` joins each field as `field: message`), malformed
   request bodies, a path or query value that cannot be bound (for example a non-numeric `{id}`),
-  over-length values, a past `eventDate`, a missing or empty `genreIds` list, unknown city/genre
-  ids, duplicate genre ids, more than three genres, invalid pagination, an invalid image order
-  (empty, duplicate, wrong count, or a foreign id), an unknown contact category, and a blank
-  venue-profile field.
+  over-length values (including an event or venue `description` over 5,000 characters), a past
+  `eventDate`, a missing or empty `genreIds` list, unknown city/genre ids, duplicate genre ids, more
+  than three genres, invalid pagination, an invalid image order (empty, duplicate, wrong count, or
+  a foreign id), an unknown contact category, and a blank venue-profile field.
 * `401` -- bad credentials (`Invalid credentials`). Requests rejected by Spring Security before
   reaching a controller also return `401`, but with an *empty* body (see <<_conventions>>).
 * `403` -- two different cases. A handled `403` carries an `ErrorResponse` body; today that is the
@@ -65,15 +65,24 @@ statuses are:
   `Method Not Allowed` and the message `Method not allowed`.
 * `406` -- the response cannot satisfy the request's `Accept` header, with the reason phrase
   `Not Acceptable` and the message `Not acceptable`.
-* `409` -- a registration whose email is already registered, including a different-case variant
-  (emails are trimmed and lowercased before comparison), or a fourth venue-profile image.
-* `413` -- an image upload exceeds the maximum allowed file (10MB) or request (12MB) size, or a
-  contact submission exceeds the maximum request-body size (16KB).
+* `409` -- a fourth venue-profile image.
+* `413` -- a non-multipart request body exceeds the global 64 KB ceiling, refused while streaming
+  before deserialization; an image upload exceeds the maximum allowed file (10MB) or request (12MB)
+  size; or a contact submission exceeds its tighter 16KB request-body limit. Multipart photo
+  uploads are exempt from the global ceiling and are bounded by their own limits instead.
 * `415` -- an image upload declares or contains a format other than JPEG or PNG.
-* `429` -- the public contact form exceeds its per-IP rate limit.
+* `429` -- a public auth endpoint exceeds its abuse limit, an image upload starts while every
+  image-processing slot is busy (`Image processing is busy right now; retry shortly`), or the
+  public contact form exceeds its per-IP rate limit. All carry the standard `ErrorResponse` body.
 * `500` -- an unhandled exception or a 5xx `ResponseStatusException`, with the generic message
   `Internal server error`. The internal detail / developer-authored 5xx reason is logged
   server-side and never placed in the body.
+
+The global body ceiling is configured by `app.http.max-request-bytes` (default `65536`, 64 KB) and
+applies to every non-multipart request, including the JSON bodies of auth, event and venue calls.
+The limit is checked from the declared length and again while the body streams, before
+deserialization, so an oversized body is refused without being bound. Its `413` body is the standard
+`ErrorResponse` with the message `Request body exceeds the maximum allowed size`.
 
 An unknown path returns a `404` body:
 
@@ -118,7 +127,8 @@ handler in development) and is not an API endpoint.
 
 All four auth endpoints are public. Registration does **not** log the caller in: it creates an
 unverified account and mails a verification link. A JWT is issued only by `POST /api/auth/verify`
-or by `POST /api/auth/login` for an already-verified account.
+or by `POST /api/auth/login` for an already-verified account. The JWT pass is valid for 2 hours;
+there is no refresh endpoint, so a client signs in again after it expires.
 
 === Register
 
@@ -132,9 +142,8 @@ Request fields:
 
 include::{snippets}/auth-register-success/request-fields.adoc[]
 
-`email` is trimmed and lowercased before it is stored, so a different-case duplicate of an
-existing address is rejected with `409` in the same way as the exact-case duplicate. `email` and
-`name` accept at most 255 characters each; longer values are rejected with `400`.
+`email` is trimmed and lowercased before it is stored. `email` and `name` accept at most 255
+characters each; longer values are rejected with `400`.
 
 Success response (`201 Created`) -- a message only, with no JWT and no `token` field:
 
@@ -145,9 +154,22 @@ include::{snippets}/auth-register-success/response-fields.adoc[]
 The account starts unverified. The caller must follow the emailed link and call
 <<_verify>> before signing in.
 
-A duplicate email -- including a different-case variant of a registered address -- is rejected:
+Registering an address that is already registered returns the **same** `201` and the same message
+body as a genuinely new address. No second account is created and no verification mail is sent.
+The identical response is deliberate: it stops the endpoint from revealing whether an address has
+an account. The same rule applies to a different-case variant, because `email` is trimmed and
+lowercased before lookup.
+
+An already-registered address:
+
+include::{snippets}/auth-register-duplicate/http-request.adoc[]
 
 include::{snippets}/auth-register-duplicate/http-response.adoc[]
+
+Exceeding the sign-up abuse limit (5 requests per minute per client IP) returns `429` with the
+standard `ErrorResponse`:
+
+include::{snippets}/auth-register-rate-limited/http-response.adoc[]
 
 Invalid input is rejected:
 
@@ -198,6 +220,12 @@ The endpoint never reveals whether an account exists. Only an existing, unverifi
 receives a new token and mail; a verified or unknown address is a silent no-op. A malformed email
 is a `400` validation failure.
 
+Resend is rate-limited per client IP (5 requests per 15 minutes), per address (3 requests per 15
+minutes) and to one request per address every 10 minutes. Exceeding any of these returns `429` with
+the standard `ErrorResponse`:
+
+include::{snippets}/auth-resend-rate-limited/http-response.adoc[]
+
 === Login
 
 Verify credentials and obtain a JWT for a verified account.
@@ -225,6 +253,11 @@ A correct password on an unverified account returns `403` with an `ErrorResponse
 handled `403`, not the empty-body security `403`:
 
 include::{snippets}/auth-login-unverified/http-response.adoc[]
+
+Exceeding the sign-in abuse limit (10 attempts per minute per client IP, or 10 per 15 minutes per
+address) returns `429` with the standard `ErrorResponse`:
+
+include::{snippets}/auth-login-rate-limited/http-response.adoc[]
 
 == Cities
 
@@ -275,6 +308,8 @@ Request fields:
 include::{snippets}/events-create-success/request-fields.adoc[]
 
 `title` is required and accepts at most 255 characters; a longer title is rejected with `400`.
+`description` is optional and accepts at most 5,000 characters; a longer description is rejected
+with `400` and the standard `ErrorResponse`.
 
 `cityId` must reference an existing city (see <<_list_cities>>); an unknown id is rejected with
 `400`.
@@ -399,8 +434,9 @@ Request fields (all optional):
 include::{snippets}/events-patch/request-fields.adoc[]
 
 `eventDate` must still be in the future when supplied. `cityId` must reference an existing city.
-`genreIds` replaces the whole list and must hold 1 to 3 distinct known ids. Send an empty string in
-`description` to blank it.
+`genreIds` replaces the whole list and must hold 1 to 3 distinct known ids. `description` accepts at
+most 5,000 characters and a longer value is rejected with `400` and the standard `ErrorResponse`.
+Send an empty string in `description` to blank it.
 
 Success response (`200`) is the updated event, in the same shape as <<_get_one_event>>:
 
@@ -547,7 +583,7 @@ Protected -- requires a JWT from the `VENUE` account that owns the event.
 
 `POST /api/events/{eventId}/images` consumes `multipart/form-data` with a single part named `file`.
 JPEG and PNG are accepted (the bytes are decoded, not just the declared content type), with a
-maximum of **10MB per file** and **12MB per request**. Images over 40 megapixels are rejected. The
+maximum of **10MB per file** and **12MB per request**. Images over **25 megapixels** are rejected. The
 server applies EXIF orientation, flattens PNG transparency onto white, strips metadata and
 re-encodes the image as progressive JPEG variants. A successful upload returns `200` with the
 stored image.
@@ -577,13 +613,16 @@ than 480 px gets a single `card` variant at its own width.
 Upload errors:
 
 * `400` -- the `file` part is missing or empty, the bytes are not a decodable JPEG/PNG, the image
-  exceeds 40 megapixels, or the event already has three images (`An event may have at most 3 images`).
+  exceeds 25 megapixels (the message tells the caller to shrink the photo), or the event already
+  has three images (`An event may have at most 3 images`).
 * `401` -- no token or an invalid token; Spring Security rejects the request with an *empty* body.
 * `403` -- the caller is not a `VENUE` (empty body), or is a `VENUE` that does not own the event
   (`You do not own this event`).
 * `404` -- the event does not exist (`Event not found`).
 * `413` -- the file or the multipart request exceeds the configured 10MB/12MB limits.
 * `415` -- the declared content type or the decoded image format is not JPEG/PNG.
+* `429` -- every image-processing slot is busy; the upload is refused immediately with
+  `Image processing is busy right now; retry shortly` rather than queued.
 * `500` -- a server-side failure while encoding or storing the image, with the generic
   `Internal server error` body and no internal detail.
 
@@ -664,7 +703,8 @@ requires the `VENUE` role; a `USER` caller is an empty-body `403`, and no token 
 
 `POST /api/venues` creates a new page owned by the authenticated account and returns `201 Created`.
 `venueName` is required; every other field is optional. `venueType` defaults to `OTHER` when
-omitted. There is no limit on how many pages one account may own.
+omitted. `description` accepts at most 5,000 characters; a longer value is rejected with `400` and
+the standard `ErrorResponse`. There is no limit on how many pages one account may own.
 
 include::{snippets}/venue-create/http-request.adoc[]
 
@@ -732,7 +772,12 @@ Request fields:
 include::{snippets}/venue-profile-patch/request-fields.adoc[]
 
 A present text field other than `description` must not be blank and must fit its maximum;
-otherwise the call is a `400`.
+otherwise the call is a `400`. `description` is the exception: it may be blank, but it accepts at
+most 5,000 characters, and a longer value is rejected with `400` and the standard `ErrorResponse`.
+
+A description one character over the limit:
+
+include::{snippets}/venue-description-too-long/http-response.adoc[]
 
 `venueType` is one of `BAR`, `CLUB`, `LIVE_MUSIC_VENUE`, `RESTAURANT`, `THEATRE`,
 `COMMUNITY_HALL`, `OUTDOOR`, `OTHER`. `OTHER` also marks a page created by the production backfill.
@@ -756,8 +801,8 @@ include::{snippets}/venue-patch-not-found/http-response.adoc[]
 
 `POST /api/venues/{venueId}/images` consumes `multipart/form-data` with a single part named `file`.
 Only the owning account may upload to the page. The same image rules as event images apply: JPEG or
-PNG decoded from the bytes, at most 10MB per file and 12MB per request, and at most 40 megapixels.
-The server stores derived JPEG variants, and a successful upload returns `201 Created`.
+PNG decoded from the bytes, at most 10MB per file and 12MB per request, and at most **25
+megapixels**. The server stores derived JPEG variants, and a successful upload returns `201 Created`.
 
 include::{snippets}/venue-image-upload/curl-request.adoc[]
 
@@ -783,8 +828,9 @@ filling one page does not block another page owned by the same account.
 include::{snippets}/venue-image-limit/http-response.adoc[]
 
 Another account's page, or an unknown page, is a `404`. A missing or empty part, undecodable bytes,
-an oversized image, or a non-JPEG/PNG format follows the same `400`/`413`/`415` rules as event
-images. A rejected declared type is a `415`:
+an image over 25 megapixels, or a non-JPEG/PNG format follows the same `400`/`413`/`415` rules as
+event images. If every image-processing slot is busy, the upload is refused immediately with `429`
+and `Image processing is busy right now; retry shortly`. A rejected declared type is a `415`:
 
 include::{snippets}/venue-image-rejected/http-response.adoc[]
 

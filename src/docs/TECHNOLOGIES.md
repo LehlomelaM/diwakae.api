@@ -93,9 +93,11 @@ examples come from the tests, the docs build fails if the API and the documentat
 The MVP2 document covers registration with email verification (`/api/auth/register`,
 `/api/auth/verify`, `/api/auth/resend`), the unverified-login `403`, public event detail, event
 patch and hard delete, the authenticated venue's own event list, venue profiles and profile images,
-and the public contact form. Pagination is documented as validated (`page >= 0`,
-`1 <= size <= 100`), not capped. The venue-profile endpoints and the contact error paths are backed
-by generated snippets too.
+and the public contact form. Registration documents its enumeration-resistant `201`-only response:
+a new and an already-registered address get the same body, and only a new address receives mail.
+The auth endpoints document their `429` abuse limits, and the JWT pass is documented as valid for
+2 hours. Pagination is documented as validated (`page >= 0`, `1 <= size <= 100`), not capped. The
+venue-profile endpoints and the contact error paths are backed by generated snippets too.
 
 ## What is Vite?
 

@@ -7,9 +7,8 @@ import co.za.diwakae.auth.dto.MessageResponse;
 import co.za.diwakae.auth.dto.RegisterRequest;
 import co.za.diwakae.auth.dto.ResendVerificationRequest;
 import co.za.diwakae.auth.dto.VerifyRequest;
-import co.za.diwakae.common.ErrorMessages;
-import co.za.diwakae.common.exception.ConflictException;
 import co.za.diwakae.common.exception.InvalidRequestException;
+import co.za.diwakae.common.exception.RateLimitExceededException;
 import co.za.diwakae.mail.DeliveryOutcome;
 import co.za.diwakae.mail.MailService;
 import co.za.diwakae.user.Role;
@@ -21,7 +20,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Instant;
@@ -36,8 +34,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class AuthServiceTest {
@@ -48,6 +48,7 @@ class AuthServiceTest {
     private static final String HASH = "$2a$10$hashedpassword";
     private static final String BASE_URL = "http://localhost:5173";
     private static final String RAW_TOKEN = "raw-verification-token";
+    private static final String CLIENT_IP = "203.0.113.7";
     private static final long USER_ID = 10L;
     private static final Instant EXPIRES_AT = Instant.parse("2026-10-31T12:00:00Z");
 
@@ -69,12 +70,15 @@ class AuthServiceTest {
     @Mock
     private MailService mailService;
 
+    @Mock
+    private AuthRateLimits rateLimits;
+
     private AuthService authService;
 
     @BeforeEach
     void setUp() {
         authService = new AuthService(accountService, credentialsVerifier, passwordEncoder, jwtService,
-                verificationTokenService, mailService, BASE_URL);
+                verificationTokenService, mailService, rateLimits, BASE_URL);
     }
 
     private User user() {
@@ -95,7 +99,7 @@ class AuthServiceTest {
 
     private void stubNewAccount(User saved, Role role) {
         given(passwordEncoder.encode(PASSWORD)).willReturn(HASH);
-        given(accountService.register(EMAIL, saved.getName(), HASH, role)).willReturn(saved);
+        given(accountService.register(EMAIL, saved.getName(), HASH, role)).willReturn(Optional.of(saved));
         given(verificationTokenService.issue(USER_ID))
                 .willReturn(new IssuedVerificationToken(RAW_TOKEN, EXPIRES_AT));
     }
@@ -108,11 +112,24 @@ class AuthServiceTest {
         given(credentialsVerifier.verify(EMAIL, PASSWORD)).willReturn(user);
         given(jwtService.generateToken(user)).willReturn("jwt-token");
 
-        AuthResponse response = authService.login(new LoginRequest(EMAIL, PASSWORD));
+        AuthResponse response = authService.login(new LoginRequest(EMAIL, PASSWORD), CLIENT_IP);
 
         assertThat(response.token()).isEqualTo("jwt-token");
+        verify(rateLimits).requireLoginAllowed(CLIENT_IP, EMAIL);
         verify(credentialsVerifier).verify(EMAIL, PASSWORD);
         verify(jwtService).generateToken(user);
+    }
+
+    @Test
+    void login_refusesBeforeCheckingCredentialsWhenTheLimiterRefuses() {
+        doThrow(new RateLimitExceededException("Too many sign-in attempts; try again later"))
+                .when(rateLimits).requireLoginAllowed(CLIENT_IP, EMAIL);
+
+        assertThatThrownBy(() -> authService.login(new LoginRequest(EMAIL, PASSWORD), CLIENT_IP))
+                .isInstanceOf(RateLimitExceededException.class);
+
+        verifyNoInteractions(credentialsVerifier);
+        verifyNoInteractions(jwtService);
     }
 
     // ########### REGISTER ##########################
@@ -122,9 +139,11 @@ class AuthServiceTest {
         User saved = user();
         stubNewAccount(saved, Role.VENUE);
 
-        MessageResponse response = authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME));
+        MessageResponse response = authService.register(
+                new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME), CLIENT_IP);
 
         assertThat(response.message()).isEqualTo("Check your email to verify your account");
+        verify(rateLimits).requireRegisterAllowed(CLIENT_IP);
         verify(accountService).register(EMAIL, NAME, HASH, Role.VENUE);
         verify(verificationTokenService).issue(USER_ID);
         verify(mailService).sendVerificationEmail(
@@ -143,43 +162,25 @@ class AuthServiceTest {
                 .role(Role.USER)
                 .build();
         given(passwordEncoder.encode(PASSWORD)).willReturn(HASH);
-        given(accountService.register(eq(EMAIL), isNull(), eq(HASH), eq(Role.USER))).willReturn(saved);
+        given(accountService.register(eq(EMAIL), isNull(), eq(HASH), eq(Role.USER)))
+                .willReturn(Optional.of(saved));
         given(verificationTokenService.issue(USER_ID))
                 .willReturn(new IssuedVerificationToken(RAW_TOKEN, EXPIRES_AT));
 
-        authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.USER, null));
+        authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.USER, null), CLIENT_IP);
 
         verify(accountService).register(eq(EMAIL), isNull(), eq(HASH), eq(Role.USER));
     }
 
     @Test
-    void register_propagates409WhenEmailAlreadyExists() {
+    void register_returnsTheSameMessageAndSendsNothingForAnAlreadyRegisteredAddress() {
         given(passwordEncoder.encode(PASSWORD)).willReturn(HASH);
-        given(accountService.register(EMAIL, NAME, HASH, Role.VENUE))
-                .willThrow(new ConflictException(ErrorMessages.EMAIL_ALREADY_REGISTERED));
+        given(accountService.register(EMAIL, NAME, HASH, Role.VENUE)).willReturn(Optional.empty());
 
-        assertThatThrownBy(() -> authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME)))
-                .isInstanceOfSatisfying(ConflictException.class, ex ->
-                        assertThat(ex.getMessage()).isEqualTo(ErrorMessages.EMAIL_ALREADY_REGISTERED));
+        MessageResponse response = authService.register(
+                new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME), CLIENT_IP);
 
-        verify(verificationTokenService, never()).issue(any());
-        verify(mailService, never()).sendVerificationEmail(any(), any(), any());
-    }
-
-    @Test
-    void register_preservesTheCauseWhenTheAccountSeamReportsADuplicateRace() {
-        DataIntegrityViolationException uniqueViolation =
-                new DataIntegrityViolationException("duplicate key value violates unique constraint");
-        given(passwordEncoder.encode(PASSWORD)).willReturn(HASH);
-        given(accountService.register(EMAIL, NAME, HASH, Role.VENUE))
-                .willThrow(new ConflictException(ErrorMessages.EMAIL_ALREADY_REGISTERED, uniqueViolation));
-
-        assertThatThrownBy(() -> authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME)))
-                .isInstanceOfSatisfying(ConflictException.class, ex -> {
-                    assertThat(ex.getMessage()).isEqualTo(ErrorMessages.EMAIL_ALREADY_REGISTERED);
-                    assertThat(ex.getCause()).isSameAs(uniqueViolation);
-                });
-
+        assertThat(response.message()).isEqualTo("Check your email to verify your account");
         verify(verificationTokenService, never()).issue(any());
         verify(mailService, never()).sendVerificationEmail(any(), any(), any());
     }
@@ -190,7 +191,8 @@ class AuthServiceTest {
         given(mailService.sendVerificationEmail(eq(EMAIL), anyString(), any()))
                 .willReturn(DeliveryOutcome.FAILED);
 
-        assertThatCode(() -> authService.register(new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME)))
+        assertThatCode(() -> authService.register(
+                new RegisterRequest(EMAIL, PASSWORD, Role.VENUE, NAME), CLIENT_IP))
                 .doesNotThrowAnyException();
 
         verify(accountService).register(EMAIL, NAME, HASH, Role.VENUE);
@@ -252,7 +254,7 @@ class AuthServiceTest {
     void resend_returnsSameMessageForUnknownEmailAndSendsNothing() {
         given(accountService.findByEmail(EMAIL)).willReturn(Optional.empty());
 
-        MessageResponse response = authService.resend(new ResendVerificationRequest(EMAIL));
+        MessageResponse response = authService.resend(new ResendVerificationRequest(EMAIL), CLIENT_IP);
 
         assertThat(response.message()).isEqualTo("Check your email to verify your account");
         verify(verificationTokenService, never()).issue(any());
@@ -263,7 +265,7 @@ class AuthServiceTest {
     void resend_doesNotResendToAVerifiedAccount() {
         given(accountService.findByEmail(EMAIL)).willReturn(Optional.of(verifiedUser()));
 
-        MessageResponse response = authService.resend(new ResendVerificationRequest(EMAIL));
+        MessageResponse response = authService.resend(new ResendVerificationRequest(EMAIL), CLIENT_IP);
 
         assertThat(response.message()).isEqualTo("Check your email to verify your account");
         verify(verificationTokenService, never()).issue(any());
@@ -276,7 +278,7 @@ class AuthServiceTest {
         given(verificationTokenService.issue(USER_ID))
                 .willReturn(new IssuedVerificationToken(RAW_TOKEN, EXPIRES_AT));
 
-        MessageResponse response = authService.resend(new ResendVerificationRequest(EMAIL));
+        MessageResponse response = authService.resend(new ResendVerificationRequest(EMAIL), CLIENT_IP);
 
         assertThat(response.message()).isEqualTo("Check your email to verify your account");
         verify(verificationTokenService).issue(USER_ID);
@@ -294,7 +296,7 @@ class AuthServiceTest {
         given(mailService.sendVerificationEmail(eq(EMAIL), anyString(), any()))
                 .willReturn(DeliveryOutcome.FAILED);
 
-        assertThatCode(() -> authService.resend(new ResendVerificationRequest(EMAIL)))
+        assertThatCode(() -> authService.resend(new ResendVerificationRequest(EMAIL), CLIENT_IP))
                 .doesNotThrowAnyException();
 
         verify(verificationTokenService).issue(USER_ID);

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -44,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
                 "spring.servlet.multipart.max-file-size=1KB",
                 "spring.servlet.multipart.max-request-size=2KB"
         })
+@ActiveProfiles("dev")
 class EventImageUploadLimitIntegrationTest {
 
     @TempDir

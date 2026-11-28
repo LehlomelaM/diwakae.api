@@ -40,6 +40,7 @@ public class AuthService {
     private final JwtService jwtService;
     private final VerificationTokenService verificationTokenService;
     private final MailService mailService;
+    private final AuthRateLimits rateLimits;
     private final String webBaseUrl;
 
     public AuthService(UserAccountService accountService,
@@ -48,6 +49,7 @@ public class AuthService {
                        JwtService jwtService,
                        VerificationTokenService verificationTokenService,
                        MailService mailService,
+                       AuthRateLimits rateLimits,
                        @Value("${app.web.base-url}") String webBaseUrl) {
         this.accountService = Objects.requireNonNull(accountService, "accountService");
         this.credentialsVerifier = Objects.requireNonNull(credentialsVerifier, "credentialsVerifier");
@@ -55,19 +57,22 @@ public class AuthService {
         this.jwtService = Objects.requireNonNull(jwtService, "jwtService");
         this.verificationTokenService = Objects.requireNonNull(verificationTokenService, "verificationTokenService");
         this.mailService = Objects.requireNonNull(mailService, "mailService");
+        this.rateLimits = Objects.requireNonNull(rateLimits, "rateLimits");
         this.webBaseUrl = stripTrailingSlash(Objects.requireNonNull(webBaseUrl, "webBaseUrl"));
     }
 
     /**
      * Creates an unverified account and mails a verification link. Returns a message only: no JWT
-     * is issued until the address is verified. A duplicate email is the one enumeration signal the
-     * product keeps, so it still returns 409.
+     * is issued until the address is verified. A new account and an address that is already
+     * registered get the identical response and status; the existing-address branch writes nothing
+     * and sends no mail, so registration cannot be used to discover which addresses have accounts.
      */
     @Transactional
-    public MessageResponse register(RegisterRequest request) {
+    public MessageResponse register(RegisterRequest request, String clientIp) {
+        rateLimits.requireRegisterAllowed(clientIp);
         String passwordHash = passwordEncoder.encode(request.password());
-        User savedUser = accountService.register(request.email(), request.name(), passwordHash, request.role());
-        sendVerificationEmail(savedUser);
+        accountService.register(request.email(), request.name(), passwordHash, request.role())
+                .ifPresent(this::sendVerificationEmail);
         return new MessageResponse(CHECK_EMAIL_MESSAGE);
     }
 
@@ -95,7 +100,8 @@ public class AuthService {
      * used to enumerate accounts.
      */
     @Transactional
-    public MessageResponse resend(ResendVerificationRequest request) {
+    public MessageResponse resend(ResendVerificationRequest request, String clientIp) {
+        rateLimits.requireResendAllowed(clientIp, request.email());
         Optional<User> maybeUser = accountService.findByEmail(request.email());
         if (maybeUser.isPresent() && !maybeUser.get().isVerified()) {
             sendVerificationEmail(maybeUser.get());
@@ -104,7 +110,8 @@ public class AuthService {
     }
 
     /** Wrong email or password is 401; a correct password on an unverified account is 403. */
-    public AuthResponse login(LoginRequest request) {
+    public AuthResponse login(LoginRequest request, String clientIp) {
+        rateLimits.requireLoginAllowed(clientIp, request.email());
         User user = credentialsVerifier.verify(request.email(), request.password());
         return new AuthResponse(jwtService.generateToken(user));
     }

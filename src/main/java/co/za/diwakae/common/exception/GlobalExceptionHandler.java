@@ -42,6 +42,9 @@ public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+    /** Guards the cause walk against a self-referencing or very deep cause chain. */
+    private static final int MAX_CAUSE_DEPTH = 10;
+
     private final ErrorResponseFactory errorResponses;
     private final ValidationErrorFormatter validationErrors;
 
@@ -58,8 +61,24 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<ErrorResponse> handleMalformedRequest() {
+    public ResponseEntity<ErrorResponse> handleMalformedRequest(HttpMessageNotReadableException ex) {
+        // The body-size filter aborts the stream mid-read; the converter can only report that as
+        // unreadable input, so the real cause decides between 413 and a genuinely malformed body.
+        if (causedByPayloadTooLarge(ex)) {
+            return errorResponses.create(HttpStatus.CONTENT_TOO_LARGE, ErrorMessages.PAYLOAD_TOO_LARGE);
+        }
         return errorResponses.create(HttpStatus.BAD_REQUEST, ErrorMessages.MALFORMED_REQUEST_BODY);
+    }
+
+    private static boolean causedByPayloadTooLarge(Throwable throwable) {
+        Throwable cause = throwable.getCause();
+        for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
+            if (cause instanceof PayloadTooLargeException) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 
     @ExceptionHandler(BadCredentialsException.class)
@@ -162,8 +181,26 @@ public class GlobalExceptionHandler {
             log.error("Server error mapped from ResponseStatusException", ex);
             return errorResponses.create(HttpStatus.INTERNAL_SERVER_ERROR, ErrorMessages.INTERNAL_SERVER_ERROR);
         }
-        String reason = Objects.requireNonNullElse(ex.getReason(), status.getReasonPhrase());
-        return errorResponses.create(status, reason);
+        return errorResponses.create(status, fixedMessageFor(status));
+    }
+
+    /**
+     * Deliberately ignores {@link ResponseStatusException#getReason()}. The reason is supplied by
+     * whoever threw the exception — including libraries and future code — and can carry paths,
+     * SQL, tokens or other internal detail straight into a client-visible body. Fixed wording per
+     * status keeps this handler safe no matter what a throw site writes. Do not "restore" the
+     * reason: add a constant to {@link ErrorMessages} and extend this table instead.
+     */
+    private static String fixedMessageFor(HttpStatus status) {
+        return switch (status) {
+            case BAD_REQUEST -> ErrorMessages.INVALID_REQUEST;
+            case NOT_FOUND -> ErrorMessages.NOT_FOUND;
+            case METHOD_NOT_ALLOWED -> ErrorMessages.METHOD_NOT_ALLOWED;
+            case UNSUPPORTED_MEDIA_TYPE -> ErrorMessages.UNSUPPORTED_MEDIA_TYPE;
+            // One neutral wording for every other client-error status, so an unmapped code
+            // cannot become a channel for exception text.
+            default -> ErrorMessages.INVALID_REQUEST;
+        };
     }
 
     @ExceptionHandler(NoResourceFoundException.class)

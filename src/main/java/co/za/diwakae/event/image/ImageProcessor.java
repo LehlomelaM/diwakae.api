@@ -1,5 +1,6 @@
 package co.za.diwakae.event.image;
 
+import co.za.diwakae.common.exception.RateLimitExceededException;
 import com.drew.imaging.ImageMetadataReader;
 import com.drew.imaging.ImageProcessingException;
 import com.drew.metadata.Metadata;
@@ -8,6 +9,8 @@ import com.drew.metadata.exif.ExifDirectoryBase;
 import com.drew.metadata.exif.ExifIFD0Directory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -29,7 +32,9 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.Semaphore;
 
 /**
  * Validates, orients, downscales and re-encodes an uploaded image (event images and venue profile
@@ -41,9 +46,22 @@ import java.util.Set;
  * read with metadata-extractor and applied before the variant widths are chosen. Every output is
  * a fresh progressive JPEG (quality 0.8) with no copied metadata; transparent PNG pixels are
  * flattened onto white.</p>
+ *
+ * <p>Processing is expensive in heap: a request holds the decoded image, an oriented copy, an RGB
+ * copy and the encoded variants at the same time. Only {@value #DEFAULT_MAX_CONCURRENT_PROCESSING}
+ * uploads by default (configurable with {@value #MAX_CONCURRENT_PROCESSING_PROPERTY}) are allowed
+ * to process at once; further callers are refused immediately with a {@code 429}. The cap exists
+ * to bound heap use, not to treat callers fairly: requests are never queued and never wait.</p>
  */
 @Component
 public class ImageProcessor {
+
+    /**
+     * Property that caps how many uploads this component processes at the same time. The default
+     * applies when the property is absent, so no {@code application.properties} entry is needed.
+     */
+    static final String MAX_CONCURRENT_PROCESSING_PROPERTY = "app.image.max-concurrent-processing";
+    static final int DEFAULT_MAX_CONCURRENT_PROCESSING = 2;
 
     /**
      * Must stay in step with {@code spring.servlet.multipart.max-file-size=10MB} in
@@ -51,17 +69,63 @@ public class ImageProcessor {
      * also protects non-web callers and keeps the two limits aligned.
      */
     static final long MAX_FILE_BYTES = 10L * 1024 * 1024;
-    static final long MAX_PIXELS = 40_000_000L;
+
+    /**
+     * Refused before the full decode, so an oversized or hostile file costs almost nothing. A
+     * decoded pixel costs about four bytes of heap and the pipeline holds several full-size copies
+     * at once, so the ceiling is a heap bound, not a quality judgement: 25 megapixels is about
+     * what a current phone camera produces even when it defaults to a smaller output.
+     */
+    static final long MAX_PIXELS = 25_000_000L;
 
     private static final Logger log = LoggerFactory.getLogger(ImageProcessor.class);
 
     private static final String NOT_DECODABLE = "The uploaded file is not a decodable image";
+    private static final String PROCESSING_BUSY =
+            "Image processing is busy right now; retry shortly";
 
     private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of("image/jpeg", "image/png");
     private static final Set<String> ALLOWED_FORMATS = Set.of("jpeg", "jpg", "png");
     private static final float JPEG_QUALITY = 0.8f;
 
+    private final Semaphore processingSlots;
+
+    @Autowired
+    public ImageProcessor(
+            @Value("${" + MAX_CONCURRENT_PROCESSING_PROPERTY + ":"
+                    + DEFAULT_MAX_CONCURRENT_PROCESSING + "}") int maxConcurrentUploads) {
+        this(newSemaphore(maxConcurrentUploads));
+    }
+
+    ImageProcessor(Semaphore processingSlots) {
+        this.processingSlots = Objects.requireNonNull(processingSlots, "processingSlots");
+    }
+
+    /**
+     * Processes one upload while holding a processing slot. When every slot is taken the caller is
+     * refused at once with a rate-limit error instead of being queued, so a burst cannot pin a
+     * request thread or grow the heap beyond the cap.
+     */
     public ProcessedImage process(MultipartFile file) {
+        if (!processingSlots.tryAcquire()) {
+            throw new RateLimitExceededException(PROCESSING_BUSY);
+        }
+        try {
+            return processNow(file);
+        } finally {
+            processingSlots.release();
+        }
+    }
+
+    private static Semaphore newSemaphore(int maxConcurrentUploads) {
+        if (maxConcurrentUploads < 1) {
+            throw new IllegalArgumentException(
+                    MAX_CONCURRENT_PROCESSING_PROPERTY + " must be at least 1");
+        }
+        return new Semaphore(maxConcurrentUploads, true);
+    }
+
+    private ProcessedImage processNow(MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new InvalidImageException("Image file is required");
         }
@@ -142,8 +206,8 @@ public class ImageProcessor {
                     throw new InvalidImageException(NOT_DECODABLE);
                 }
                 if ((long) rawWidth * rawHeight > MAX_PIXELS) {
-                    throw new InvalidImageException(
-                            "Image dimensions exceed the maximum allowed 40 megapixels");
+                    throw new InvalidImageException("Image dimensions exceed the maximum allowed "
+                            + "25 megapixels; shrink the photo before uploading");
                 }
 
                 BufferedImage image = reader.read(0);

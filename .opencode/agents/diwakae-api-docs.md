@@ -17,8 +17,23 @@ permissions:
   - action: edit
     resource: "src/test/java/co/za/diwakae/**"
     effect: allow
+  - action: edit
+    resource: "mvp1-specification.md"
+    effect: allow
+  - action: edit
+    resource: "mvp2-specification.md"
+    effect: allow
   - action: shell
-    resource: "./gradlew *"
+    resource: "*gradlew *"
+    effect: allow
+  - action: shell
+    resource: "*gradlew"
+    effect: allow
+  - action: shell
+    resource: "*tail *"
+    effect: allow
+  - action: shell
+    resource: "*tail"
     effect: allow
 ---
 

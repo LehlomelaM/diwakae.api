@@ -11,16 +11,11 @@ import org.springframework.security.config.annotation.method.configuration.Enabl
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AuthorizeHttpRequestsConfigurer;
 import org.springframework.security.config.annotation.web.configurers.ExceptionHandlingConfigurer;
-import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
-import org.springframework.security.web.header.writers.DelegatingRequestMatcherHeaderWriter;
-import org.springframework.security.web.header.writers.frameoptions.XFrameOptionsHeaderWriter;
-import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
-import org.springframework.security.web.util.matcher.RequestMatcher;
 
 /**
  * The API's authorization policy: which request may reach which endpoint, and how a bearer token
@@ -29,6 +24,16 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
  * <p>This class has one reason to change: the URL access rules and the filter wiring that enforces
  * them. CORS lives in {@link CorsConfig}; password hashing stays here because the chain has no
  * other authentication provider to configure.
+ *
+ * <p><strong>The developer database console is not part of the live policy.</strong> No
+ * {@code /h2-console/**} rule lives here; that path is owned by the dev-only chain in
+ * {@link DevH2ConsoleConfig}, which does not exist outside the {@code dev} profile. Do not re-add a
+ * console rule to this class: a rule here is active in production too, and would expose an
+ * unauthenticated database console the moment the console is enabled.
+ *
+ * <p>Response framing therefore keeps Spring Security's default {@code X-Frame-Options: DENY} for
+ * every request this chain handles; the only {@code SAMEORIGIN} relaxation in the application is
+ * inside the dev-only chain.
  *
  * <p><strong>Documented deviation:</strong> denials produced by this filter chain are status-only
  * (401 or 403 with an empty body) by design. They are not routed through
@@ -40,40 +45,18 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
 @EnableMethodSecurity
 public class SecurityConfig {
 
-    private static final RequestMatcher H2_CONSOLE = PathPatternRequestMatcher.withDefaults()
-            .matcher("/h2-console/**");
-
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http, JwtAuthenticationFilter jwtAuthenticationFilter) throws Exception {
         return http
                 .cors(Customizer.withDefaults())
                 .csrf(csrf -> csrf.disable())
-                .headers(SecurityConfig::configureResponseHeaders)
                 .sessionManagement(session ->
                         session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(SecurityConfig::configureAuthorization)
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 .exceptionHandling(SecurityConfig::configureExceptionHandling)
                 .build();
-    }
-
-    /**
-     * Applies the default security headers but scopes the one relaxation to the H2 console.
-     *
-     * <p>The console renders itself inside a frame, so it needs {@code SAMEORIGIN}. Every other
-     * response keeps Spring Security's default {@code DENY}; the relaxation is not global and does
-     * not depend on a profile. The default {@code XFrameOptionsHeaderWriter} is disabled so exactly
-     * one of the two path-scoped writers emits the header.
-     */
-    private static void configureResponseHeaders(HeadersConfigurer<HttpSecurity> headers) {
-        headers.frameOptions(frame -> frame.disable())
-                .addHeaderWriter(new DelegatingRequestMatcherHeaderWriter(
-                        H2_CONSOLE,
-                        new XFrameOptionsHeaderWriter(XFrameOptionsHeaderWriter.XFrameOptionsMode.SAMEORIGIN)))
-                .addHeaderWriter(new DelegatingRequestMatcherHeaderWriter(
-                        request -> !H2_CONSOLE.matches(request),
-                        new XFrameOptionsHeaderWriter(XFrameOptionsHeaderWriter.XFrameOptionsMode.DENY)));
     }
 
     /**
@@ -165,10 +148,9 @@ public class SecurityConfig {
     /** Local tooling and monitoring that do not belong to the API surface. */
     private static void permitOperationalEndpoints(
             AuthorizeHttpRequestsConfigurer<HttpSecurity>.AuthorizationManagerRequestMatcherRegistry auth) {
-        auth.requestMatchers("/h2-console/**").permitAll()
-                // Public liveness probe for nginx/uptime monitoring; only the health
-                // endpoint is exposed (management.endpoints.web.exposure.include).
-                .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll();
+        // Public liveness probe for nginx/uptime monitoring; only the health endpoint is
+        // exposed (management.endpoints.web.exposure.include).
+        auth.requestMatchers(HttpMethod.GET, "/actuator/health").permitAll();
     }
 
     /**
@@ -183,8 +165,14 @@ public class SecurityConfig {
         return registration;
     }
 
+    /**
+     * BCrypt with an explicit cost of 12 (strength 10 is the framework default). The cost is
+     * deliberate: it is the work factor an attacker pays per guess, not a tuning knob, and every
+     * stored hash keeps working if it changes — raising it invalidates nothing. It does make every
+     * hash and every login check slower, so revisit it if login latency ever becomes a problem.
+     */
     @Bean
     public PasswordEncoder passwordEncoder() {
-        return new BCryptPasswordEncoder();
+        return new BCryptPasswordEncoder(12);
     }
 }

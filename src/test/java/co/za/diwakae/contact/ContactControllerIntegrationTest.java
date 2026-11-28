@@ -13,6 +13,7 @@ import org.springframework.http.MediaType;
 import org.springframework.restdocs.RestDocumentationContextProvider;
 import org.springframework.restdocs.RestDocumentationExtension;
 import org.springframework.restdocs.payload.FieldDescriptor;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -43,6 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>The rate limit is raised for the whole class so the many validation requests do not exhaust one
  * shared bucket; the limiter itself is covered by {@link ContactRateLimiterTest}.</p>
  */
+@ActiveProfiles("dev")
 @SpringBootTest
 @ExtendWith(RestDocumentationExtension.class)
 class ContactControllerIntegrationTest {

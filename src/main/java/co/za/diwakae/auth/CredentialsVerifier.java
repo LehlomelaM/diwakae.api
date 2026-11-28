@@ -5,8 +5,6 @@ import co.za.diwakae.common.exception.EmailNotVerifiedException;
 import co.za.diwakae.user.User;
 import co.za.diwakae.user.UserAccountService;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.stereotype.Service;
 
@@ -24,8 +22,6 @@ import java.util.Objects;
 @Service
 public class CredentialsVerifier {
 
-    private static final Logger log = LoggerFactory.getLogger(CredentialsVerifier.class);
-
     private final UserAccountService accountService;
 
     public CredentialsVerifier(UserAccountService accountService) {
@@ -40,7 +36,7 @@ public class CredentialsVerifier {
      */
     public User verify(String email, String password) {
         User user = accountService.authenticate(email, password)
-                .orElseThrow(() -> failedLogin(email));
+                .orElseThrow(CredentialsVerifier::failedLogin);
 
         if (!user.isVerified()) {
             throw new EmailNotVerifiedException();
@@ -48,8 +44,7 @@ public class CredentialsVerifier {
         return user;
     }
 
-    private static BadCredentialsException failedLogin(String email) {
-        log.warn("Failed login attempt for email {}", email);
+    private static BadCredentialsException failedLogin() {
         return new BadCredentialsException(ErrorMessages.INVALID_CREDENTIALS);
     }
 }

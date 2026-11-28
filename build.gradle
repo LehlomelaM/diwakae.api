@@ -1,5 +1,9 @@
 import org.springframework.boot.gradle.tasks.bundling.BootJar
 
+// Dependency vulnerability scanning (OWASP Dependency-Check) runs in CI
+// (.github/workflows/ci.yml), not in `check`, so local builds stay offline and fast.
+// See Phase 10 of src/docs/deployment.md.
+
 plugins {
 	id 'java'
 	id 'org.springframework.boot' version '4.1.1'

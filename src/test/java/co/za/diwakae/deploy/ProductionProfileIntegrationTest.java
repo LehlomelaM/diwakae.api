@@ -287,9 +287,12 @@ class ProductionProfileIntegrationTest {
     }
 
     @Test
-    void h2Console_isNotRegisteredInProd() throws Exception {
+    void h2Console_isNotReachableInProd() throws Exception {
+        // 401, not 404: prod has no console rule at all, so /h2-console/ is not excluded from any
+        // chain and falls through to anyRequest().authenticated() like every other unmapped path.
+        // That is what keeps the console closed even if it were enabled by mistake.
         mockMvc.perform(get("/h2-console/"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isUnauthorized());
     }
 
     @Test

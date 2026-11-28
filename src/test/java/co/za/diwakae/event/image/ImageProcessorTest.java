@@ -1,5 +1,6 @@
 package co.za.diwakae.event.image;
 
+import co.za.diwakae.common.exception.RateLimitExceededException;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockMultipartFile;
 
@@ -10,13 +11,15 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Semaphore;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ImageProcessorTest {
 
-    private final ImageProcessor processor = new ImageProcessor();
+    private final ImageProcessor processor =
+            new ImageProcessor(ImageProcessor.DEFAULT_MAX_CONCURRENT_PROCESSING);
 
     @Test
     void process_emitsOnlyTargetsThatFitTheSourceWidth() {
@@ -112,6 +115,45 @@ class ImageProcessorTest {
     }
 
     @Test
+    void process_rejectsImagesOverTheTwentyFiveMegapixelCap() {
+        // Grayscale keeps the fixture small: the pixel ceiling is checked from the header, so the
+        // colour model of the test image does not affect what is being asserted.
+        MockMultipartFile oversize = file(grayscaleJpeg(5001, 5000), "image/jpeg");
+
+        assertThatThrownBy(() -> processor.process(oversize))
+                .isInstanceOf(InvalidImageException.class)
+                .hasMessageContaining("25 megapixels")
+                .hasMessageContaining("shrink the photo");
+    }
+
+    @Test
+    void process_refusesImmediatelyWhenEveryProcessingSlotIsTaken() throws InterruptedException {
+        Semaphore slots = new Semaphore(1, true);
+        slots.acquire();
+        ImageProcessor busy = new ImageProcessor(slots);
+        try {
+            assertThatThrownBy(() -> busy.process(file(jpeg(100, 100), "image/jpeg")))
+                    .isInstanceOf(RateLimitExceededException.class)
+                    .hasMessageContaining("retry shortly");
+        } finally {
+            slots.release();
+        }
+    }
+
+    @Test
+    void process_releasesTheProcessingSlotAfterAFailedUpload() {
+        Semaphore slots = new Semaphore(1, true);
+        ImageProcessor guarded = new ImageProcessor(slots);
+        MockMultipartFile corrupt = new MockMultipartFile(
+                "file", "corrupt.jpg", "image/jpeg", "not-an-image".getBytes(StandardCharsets.UTF_8));
+
+        assertThatThrownBy(() -> guarded.process(corrupt))
+                .isInstanceOf(InvalidImageException.class);
+        assertThat(slots.availablePermits()).isEqualTo(1);
+        assertThat(guarded.process(file(jpeg(200, 100), "image/jpeg")).variants()).isNotEmpty();
+    }
+
+    @Test
     void process_rejectsEmptyFiles() {
         MockMultipartFile empty = new MockMultipartFile("file", "empty.jpg", "image/jpeg", new byte[0]);
 
@@ -134,6 +176,17 @@ class ImageProcessorTest {
 
     private static byte[] gif(int width, int height) {
         return image(width, height, "gif", BufferedImage.TYPE_INT_RGB);
+    }
+
+    private static byte[] grayscaleJpeg(int width, int height) {
+        BufferedImage buffered = new BufferedImage(width, height, BufferedImage.TYPE_BYTE_GRAY);
+        try {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            ImageIO.write(buffered, "jpg", output);
+            return output.toByteArray();
+        } catch (IOException ex) {
+            throw new IllegalStateException(ex);
+        }
     }
 
     private static byte[] image(int width, int height, String format, int type) {

@@ -8,6 +8,9 @@ import jakarta.validation.constraints.Size;
  * Creation of one venue page for the authenticated account. Only {@code venueName} is required;
  * the other fields may be omitted and are filled with safe defaults until the venue edits them.
  * There is no owner id here: the owner always comes from the authenticated principal.
+ * <p>
+ * {@code description} is capped at 5000 characters, the same cap as the contact message and the
+ * event description.
  */
 public record VenueCreateRequest(
         @NotBlank @Size(max = 255) String venueName,
@@ -17,5 +20,5 @@ public record VenueCreateRequest(
         @Size(max = 255) String suburb,
         @Size(max = 16) String postalCode,
         VenueType venueType,
-        String description) {
+        @Size(max = 5000, message = "must be at most 5000 characters") String description) {
 }

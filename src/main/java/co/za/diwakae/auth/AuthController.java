@@ -6,6 +6,7 @@ import co.za.diwakae.auth.dto.MessageResponse;
 import co.za.diwakae.auth.dto.RegisterRequest;
 import co.za.diwakae.auth.dto.ResendVerificationRequest;
 import co.za.diwakae.auth.dto.VerifyRequest;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -27,8 +28,11 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    public ResponseEntity<MessageResponse> register(@Valid @RequestBody RegisterRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(authService.register(request));
+    public ResponseEntity<MessageResponse> register(
+            @Valid @RequestBody RegisterRequest request,
+            HttpServletRequest servletRequest) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(authService.register(request, servletRequest.getRemoteAddr()));
     }
 
     @PostMapping("/verify")
@@ -37,12 +41,17 @@ public class AuthController {
     }
 
     @PostMapping("/resend")
-    public ResponseEntity<MessageResponse> resend(@Valid @RequestBody ResendVerificationRequest request) {
-        return ResponseEntity.accepted().body(authService.resend(request));
+    public ResponseEntity<MessageResponse> resend(
+            @Valid @RequestBody ResendVerificationRequest request,
+            HttpServletRequest servletRequest) {
+        return ResponseEntity.accepted()
+                .body(authService.resend(request, servletRequest.getRemoteAddr()));
     }
 
     @PostMapping("/login")
-    public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
-        return ResponseEntity.ok(authService.login(request));
+    public ResponseEntity<AuthResponse> login(
+            @Valid @RequestBody LoginRequest request,
+            HttpServletRequest servletRequest) {
+        return ResponseEntity.ok(authService.login(request, servletRequest.getRemoteAddr()));
     }
 }

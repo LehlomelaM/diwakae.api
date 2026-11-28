@@ -21,6 +21,7 @@ import org.springframework.restdocs.RestDocumentationContextProvider;
 import org.springframework.restdocs.RestDocumentationExtension;
 import org.springframework.restdocs.payload.FieldDescriptor;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -50,7 +51,19 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
+/**
+ * The auth HTTP contract. Limit properties are raised here so unrelated scenarios do not trip the
+ * shared per-IP buckets; the real policies are exercised in {@link AuthRateLimitIntegrationTest}.
+ */
+@SpringBootTest(properties = {
+        "app.auth.rate-limit.login.ip.max-requests=10000",
+        "app.auth.rate-limit.login.email.max-requests=10000",
+        "app.auth.rate-limit.register.ip.max-requests=10000",
+        "app.auth.rate-limit.resend.ip.max-requests=10000",
+        "app.auth.rate-limit.resend.email.max-requests=10000",
+        "app.auth.rate-limit.resend.email-gap.max-requests=10000"
+})
+@ActiveProfiles("dev")
 @ExtendWith(RestDocumentationExtension.class)
 class AuthControllerIntegrationTest {
 
@@ -64,6 +77,10 @@ class AuthControllerIntegrationTest {
 
     private static final FieldDescriptor[] MESSAGE_RESPONSE = new FieldDescriptor[] {
             fieldWithPath("message").description("Confirmation text")
+    };
+
+    private static final FieldDescriptor[] DUPLICATE_MESSAGE_RESPONSE = new FieldDescriptor[] {
+            fieldWithPath("message").description("Same confirmation text as a genuinely new registration; the response never reveals that the address already exists")
     };
 
     private static final FieldDescriptor[] ERROR_RESPONSE = new FieldDescriptor[] {
@@ -263,15 +280,17 @@ class AuthControllerIntegrationTest {
     }
 
     @Test
-    void register_returns409ForDuplicateEmail() throws Exception {
+    void register_returns201WithTheSameMessageForAnAlreadyRegisteredEmailAndSendsNoMail() throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"venue@example.com\",\"password\":\"Secret123!\",\"role\":\"VENUE\",\"name\":\"The Venue\"}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.message").value(ErrorMessages.EMAIL_ALREADY_REGISTERED))
-                .andDo(document("auth-register-duplicate", responseFields(ERROR_RESPONSE)));
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.message").value(CHECK_EMAIL_MESSAGE))
+                .andExpect(jsonPath("$.token").doesNotExist())
+                .andDo(document("auth-register-duplicate", responseFields(DUPLICATE_MESSAGE_RESPONSE)));
 
         verifyNoInteractions(mailService);
+        assertThat(tokenRepository.count()).isZero();
     }
 
     @Test
@@ -286,13 +305,15 @@ class AuthControllerIntegrationTest {
     }
 
     @Test
-    void register_returns409ForDuplicateEmailWithDifferentCase() throws Exception {
+    void register_returns201ForDuplicateEmailWithDifferentCaseAndSendsNoMail() throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"VENUE@EXAMPLE.COM\",\"password\":\"Secret123!\",\"role\":\"VENUE\",\"name\":\"The Venue\"}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.message").value("Email already registered"));
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.message").value(CHECK_EMAIL_MESSAGE));
 
+        verifyNoInteractions(mailService);
+        assertThat(tokenRepository.count()).isZero();
         assertThat(userRepository.findByEmail("VENUE@EXAMPLE.COM")).isEmpty();
     }
 
@@ -373,6 +394,33 @@ class AuthControllerIntegrationTest {
                         .content("{\"email\":\"new@example.com\",\"password\":\"Secret123\",\"role\":\"USER\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("password")));
+    }
+
+    @Test
+    void register_acceptsAFullLengthAsciiPasswordWithinTheByteLimit() throws Exception {
+        String password = "Aa1!" + "a".repeat(60);
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"long-ascii@example.com\",\"password\":\"" + password + "\",\"role\":\"USER\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.message").value(CHECK_EMAIL_MESSAGE));
+
+        assertThat(userRepository.findByEmail("long-ascii@example.com")).isPresent();
+    }
+
+    @Test
+    void register_returns400ForAShortPasswordOverTheByteLimit() throws Exception {
+        // 54 characters, but each accented letter is two bytes, so this is 104 bytes.
+        String password = "Aa1!" + "\u00e9".repeat(50);
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"multi-byte@example.com\",\"password\":\"" + password + "\",\"role\":\"USER\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("72 bytes")));
+
+        assertThat(userRepository.findByEmail("multi-byte@example.com")).isEmpty();
     }
 
     @Test

@@ -1,8 +1,5 @@
 package co.za.diwakae.user;
 
-import co.za.diwakae.common.ErrorMessages;
-import co.za.diwakae.common.exception.ConflictException;
-
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -11,6 +8,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -43,7 +44,25 @@ class UserAccountServiceTest {
 
     @BeforeEach
     void setUp() {
-        userAccountService = new UserAccountService(userRepository, passwordEncoder);
+        userAccountService = new UserAccountService(
+                userRepository, passwordEncoder, new NoOpTransactionManager());
+    }
+
+    /** Runs TransactionTemplate callbacks immediately; commit/rollback are no-ops for unit tests. */
+    private static final class NoOpTransactionManager implements PlatformTransactionManager {
+
+        @Override
+        public TransactionStatus getTransaction(TransactionDefinition definition) {
+            return new SimpleTransactionStatus();
+        }
+
+        @Override
+        public void commit(TransactionStatus transactionStatus) {
+        }
+
+        @Override
+        public void rollback(TransactionStatus transactionStatus) {
+        }
     }
 
     @Test
@@ -51,7 +70,7 @@ class UserAccountServiceTest {
         when(userRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        User registered = userAccountService.register(EMAIL, NAME, HASH, Role.VENUE);
+        User registered = userAccountService.register(EMAIL, NAME, HASH, Role.VENUE).orElseThrow();
 
         assertThat(registered.getEmail()).isEqualTo(EMAIL);
         assertThat(registered.getName()).isEqualTo(NAME);
@@ -64,7 +83,7 @@ class UserAccountServiceTest {
         when(userRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        User registered = userAccountService.register(EMAIL, NAME, HASH, Role.VENUE);
+        User registered = userAccountService.register(EMAIL, NAME, HASH, Role.VENUE).orElseThrow();
 
         assertThat(registered.getVerifiedAt()).isNull();
         assertThat(registered.isVerified()).isFalse();
@@ -76,7 +95,7 @@ class UserAccountServiceTest {
         when(userRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        User registered = userAccountService.register(EMAIL, NAME, HASH, Role.VENUE);
+        User registered = userAccountService.register(EMAIL, NAME, HASH, Role.VENUE).orElseThrow();
 
         assertThat(registered.getCreatedAt()).isBetween(before, Instant.now());
     }
@@ -86,7 +105,8 @@ class UserAccountServiceTest {
         when(userRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        userAccountService.register("  Owner@Example.COM  ", NAME, HASH, Role.VENUE);
+        assertThat(userAccountService.register("  Owner@Example.COM  ", NAME, HASH, Role.VENUE))
+                .isPresent();
 
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(userRepository).existsByEmail(EMAIL);
@@ -95,25 +115,33 @@ class UserAccountServiceTest {
     }
 
     @Test
-    void register_rejectsAnEmailThatIsAlreadyRegistered() {
+    void register_returnsEmptyForAnEmailThatIsAlreadyRegistered() {
+        Instant createdAt = Instant.parse("2026-01-01T00:00:00Z");
+        User existing = User.createAccount(EMAIL, NAME, HASH, Role.VENUE, createdAt);
         when(userRepository.existsByEmail(EMAIL)).thenReturn(true);
+        when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(existing));
 
-        assertThatThrownBy(() -> userAccountService.register(EMAIL, NAME, HASH, Role.VENUE))
-                .isInstanceOf(ConflictException.class)
-                .hasMessage(ErrorMessages.EMAIL_ALREADY_REGISTERED);
+        assertThat(userAccountService.register(EMAIL, "Other Venue", "other-hash", Role.VENUE))
+                .isEmpty();
+
         verify(userRepository, never()).save(any(User.class));
+        User stored = userRepository.findByEmail(EMAIL).orElseThrow();
+        assertThat(stored).isSameAs(existing);
+        assertThat(stored.getEmail()).isEqualTo(EMAIL);
+        assertThat(stored.getName()).isEqualTo(NAME);
+        assertThat(stored.getPasswordHash()).isEqualTo(HASH);
+        assertThat(stored.getRole()).isEqualTo(Role.VENUE);
+        assertThat(stored.getCreatedAt()).isEqualTo(createdAt);
+        assertThat(stored.isVerified()).isFalse();
     }
 
     @Test
-    void register_translatesAUniqueConstraintRaceIntoAConflict() {
+    void register_returnsEmptyWhenAUniqueConstraintRejectsTheInsert() {
         when(userRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(userRepository.save(any(User.class)))
                 .thenThrow(new DataIntegrityViolationException("duplicate key value violates unique constraint"));
 
-        assertThatThrownBy(() -> userAccountService.register(EMAIL, NAME, HASH, Role.VENUE))
-                .isInstanceOf(ConflictException.class)
-                .hasMessage(ErrorMessages.EMAIL_ALREADY_REGISTERED)
-                .hasCauseInstanceOf(DataIntegrityViolationException.class);
+        assertThat(userAccountService.register(EMAIL, NAME, HASH, Role.VENUE)).isEmpty();
     }
 
     @Test

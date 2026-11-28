@@ -9,9 +9,14 @@ import jakarta.validation.constraints.Size;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.restdocs.RestDocumentationContextProvider;
 import org.springframework.restdocs.RestDocumentationExtension;
 import org.springframework.restdocs.payload.FieldDescriptor;
@@ -36,6 +41,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.stream.Stream;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -97,6 +103,16 @@ class GlobalExceptionHandlerTest {
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.error").value("Bad Request"))
                 .andExpect(jsonPath("$.message").value(ErrorMessages.MALFORMED_REQUEST_BODY));
+    }
+
+    @Test
+    void malformedBodyCausedByAPayloadTooLarge_mapsTo413() throws Exception {
+        mockMvc.perform(post("/test/wrapped-payload-too-large"))
+                .andExpect(status().is(413))
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(413))
+                .andExpect(jsonPath("$.error").value("Content Too Large"))
+                .andExpect(jsonPath("$.message").value(ErrorMessages.PAYLOAD_TOO_LARGE));
     }
 
     @Test
@@ -362,24 +378,26 @@ class GlobalExceptionHandlerTest {
                 .andExpect(content().string(not(containsString("sensitive internal detail"))));
     }
 
-    @Test
-    void responseStatus4xx_keepsDeveloperReason() throws Exception {
-        mockMvc.perform(post("/test/status-4xx"))
-                .andExpect(status().isBadRequest())
+    @ParameterizedTest
+    @MethodSource("fixedResponseStatusMessages")
+    void responseStatus_non5xx_usesFixedWordingAndNeverTheReason(int code, String expectedMessage)
+            throws Exception {
+        mockMvc.perform(post("/test/status/" + code))
+                .andExpect(status().is(code))
                 .andExpect(jsonPath("$.timestamp").isNotEmpty())
-                .andExpect(jsonPath("$.status").value(400))
-                .andExpect(jsonPath("$.error").value("Bad Request"))
-                .andExpect(jsonPath("$.message").value("A developer-authored reason"));
+                .andExpect(jsonPath("$.status").value(code))
+                .andExpect(jsonPath("$.message").value(expectedMessage))
+                .andExpect(content().string(not(containsString("secret-key"))));
     }
 
-    @Test
-    void responseStatus4xxWithoutReason_fallsBackToTheHttpReasonPhrase() throws Exception {
-        mockMvc.perform(post("/test/status-4xx-no-reason"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.timestamp").isNotEmpty())
-                .andExpect(jsonPath("$.status").value(400))
-                .andExpect(jsonPath("$.error").value("Bad Request"))
-                .andExpect(jsonPath("$.message").value("Bad Request"));
+    static Stream<Arguments> fixedResponseStatusMessages() {
+        return Stream.of(
+                Arguments.of(400, ErrorMessages.INVALID_REQUEST),
+                Arguments.of(404, ErrorMessages.NOT_FOUND),
+                Arguments.of(405, ErrorMessages.METHOD_NOT_ALLOWED),
+                Arguments.of(415, ErrorMessages.UNSUPPORTED_MEDIA_TYPE),
+                // Not in the fixed table: one neutral fallback, still never the reason.
+                Arguments.of(409, ErrorMessages.INVALID_REQUEST));
     }
 
     @Test
@@ -474,6 +492,12 @@ class GlobalExceptionHandlerTest {
             throw new PayloadTooLargeException();
         }
 
+        @PostMapping("/test/wrapped-payload-too-large")
+        void wrappedPayloadTooLarge() {
+            throw new HttpMessageNotReadableException(
+                    "body read aborted", new PayloadTooLargeException(), null);
+        }
+
         @PostMapping("/test/unsupported-media-type-domain")
         void unsupportedMediaTypeDomain() {
             throw new UnsupportedMediaTypeException();
@@ -534,14 +558,10 @@ class GlobalExceptionHandlerTest {
             throw new MultipartException("sensitive internal detail");
         }
 
-        @PostMapping("/test/status-4xx")
-        void status4xx() {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A developer-authored reason");
-        }
-
-        @PostMapping("/test/status-4xx-no-reason")
-        void status4xxNoReason() {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        @PostMapping("/test/status/{code}")
+        void statusWithReason(@PathVariable int code) {
+            throw new ResponseStatusException(
+                    HttpStatusCode.valueOf(code), "internal detail from /var/data/secret-key.jpg");
         }
 
         @PostMapping("/test/status-5xx")

@@ -5,6 +5,13 @@ Scope: the Spring Boot service in `diwakae`. Frontend work is in
 
 This document lists **what has to be done**. It is not an implementation.
 
+> **Status note:** corrected against the implemented backend (November 2026). Verified from
+> `VenueController`, `VenueEventsController`, `ContactService`, `SecurityConfig`, `CorsConfig` and
+> the Flyway migrations V5–V10. The headline deltas: venues are now multi-page per account (no
+> `/api/venues/me`), the venue page's event list is public and owned by the event feature, events
+> hang off the venue profile (`venue_profile_id` NOT NULL), and contact does send a best-effort
+> site-inbox notification after commit.
+
 ## Objective
 
 1. Venues have a real public profile with details and up to 3 images.
@@ -19,6 +26,8 @@ This document lists **what has to be done**. It is not an implementation.
 - The registration 409 "email already registered" is **kept** (friendlier; enumeration risk accepted).
 - Verification is **blocking**: an unverified account can do nothing except verify and resend.
 - Venue images: up to **3**, same storage pipeline as event images.
+- **Multi-venue:** one account may own several venue pages, and each page owns its events (V9, V10).
+  Pages are created explicitly; nothing is backfilled.
 
 ## Mail addresses (decided, for now)
 
@@ -26,12 +35,15 @@ This document lists **what has to be done**. It is not an implementation.
 - contact-form receiving inbox: **`dev@lehlo.co.za`**
 
 Both use `lehlo.co.za`, not `diwakae.com`, for now. Requires a provider (Resend / Postmark /
-Mailgun / SES) and SPF/DKIM records on `lehlo.co.za`. Nothing can send mail today; there is no SMTP
-or provider client in the project.
+Mailgun / SES) and SPF/DKIM records on `lehlo.co.za`. Mail is sent through `SmtpMailService`
+(prod SMTP host `smtp.mail.me.com`); in dev no SMTP host is configured, so nothing is actually
+delivered.
 
 ---
 
 ## 1. Schema (Flyway)
+
+Migrations run **V1 through V10** in order.
 
 ### V5 — venue profiles and images
 
@@ -40,7 +52,7 @@ or provider client in the project.
 | Column | Notes |
 |---|---|
 | `id` | PK |
-| `user_id` | FK `users.id`, UNIQUE, NOT NULL |
+| `user_id` | FK `users.id`, NOT NULL, UNIQUE at V5 — **V9 drops the uniqueness** (multi-venue) |
 | `venue_name` | NOT NULL, public |
 | `contact_person` | NOT NULL |
 | `phone` | NOT NULL |
@@ -52,8 +64,10 @@ or provider client in the project.
 | `created_at`, `updated_at` | TIMESTAMPTZ |
 
 Backfill: for every existing `users` row with role `VENUE`, insert a profile using its `name` as
-`venue_name` and the same value as `contact_person`. Existing venue accounts then have to fill the
-rest through the profile page.
+`venue_name` and the same value as `contact_person` (email local-part when the name is blank). The
+required address fields and `venue_type` have no source data, so they get placeholders the venue
+replaces through `PATCH /api/venues/{venueId}`. `'OTHER'` must therefore exist in the `VenueType`
+enum.
 
 `venue_images`
 
@@ -89,6 +103,24 @@ Index on `user_id`. Only the newest token for a user is valid.
 ### V7 — feed index
 
 `CREATE INDEX idx_events_event_date ON events (event_date);`
+
+### V8 — contact messages
+
+`contact_messages` — see the table in §5. Adds indexes on `created_at`, `status` and `user_id`.
+
+### V9 — venue profile multi
+
+- Drops the UNIQUE constraint on `venue_profiles.user_id`: one account may own several pages. The
+  FK (`ON DELETE CASCADE`) stays, so deleting an account still removes all of its venues.
+- Adds `events.venue_profile_id BIGINT NULL REFERENCES venue_profiles(id)` plus
+  `idx_events_venue_profile_id`. Nullable at this stage because the running code still wrote
+  `events.venue_id`.
+- No backfill: nothing is deployed, the dev seed is recreated by `import.sql`.
+
+### V10 — events require venue profile
+
+- `events.venue_profile_id` becomes **NOT NULL** (code now maps the venue profile only).
+- Drops `events.venue_id` and its foreign key. Events belong to a venue page, not an account.
 
 ---
 
@@ -138,26 +170,33 @@ One template: subject, a short body, and a link to
 New package `co.za.diwakae.venue`, mirroring the `event` package layout
 (entity, repository, service, controller, DTOs).
 
-| Method | Path | Access |
-|---|---|---|
-| `GET` | `/api/venues/me` | authenticated `VENUE` |
-| `PATCH` | `/api/venues/me` | authenticated `VENUE` |
-| `POST` | `/api/venues/me/images` | authenticated `VENUE`, multipart part `file` |
-| `DELETE` | `/api/venues/me/images/{imageId}` | authenticated `VENUE` |
+| Method | Path | Access | Behaviour |
+|---|---|---|---|
+| `POST` | `/api/venues` | authenticated `VENUE` | Creates one venue page; **201** + `VenueProfileResponse`. Only `venueName` is required; the rest get safe defaults. |
+| `GET` | `/api/venues` | authenticated `VENUE` | The caller's own pages (list). |
+| `GET` | `/api/venues/{venueId}` | **public** | Public profile of one page. |
+| `PATCH` | `/api/venues/{venueId}` | `VENUE`, owner page only | Partial update, existing validation shape. |
+| `POST` | `/api/venues/{venueId}/images` | `VENUE`, owner page only | Multipart part `file`; **201** + image. |
+| `PUT` | `/api/venues/{venueId}/images/order` | `VENUE`, owner page only | Body `{ imageIds }`; 200 + updated profile. |
+| `DELETE` | `/api/venues/{venueId}/images/{imageId}` | `VENUE`, owner page only | **204**. |
 
 Rules:
 
-- One profile per venue account; created at registration.
+- **There is no `/api/venues/me`.** One account may own several pages, and pages are created
+  explicitly via `POST /api/venues` — not at registration.
+- The owner is always the authenticated principal, never the request body. Owner-scoped routes
+  answer **404** for another account's page, so the endpoint never confirms that a page the caller
+  cannot change exists.
 - `PATCH` accepts any subset of the editable fields; unknown or blank required fields are rejected
   with the existing validation shape.
 - Images: reuse `ImageProcessor`, `ImageVariantPolicy` and `LocalImageStorage` unchanged. Object key
-  prefix becomes `venues/{profileId}/{uuid}` — the key pattern in `LocalImageStorage` currently only
-  allows `events/...` and must be widened to a whitelist of prefixes.
-- Same limits as events: JPEG/PNG, 10MB per file, 3 images, max 3 positions.
+  prefix becomes `venues/{profileId}/{uuid}` — the key pattern in `LocalImageStorage` must be
+  widened to a whitelist of prefixes.
+- Same limits as events: JPEG/PNG, 10MB per file, 3 images, positions 1..3.
 - Deleting an image returns 204 and cleans up files best-effort, same as events.
 
-`VenueResponse` (public-safe): id, venue name, contact person, phone, address fields, type,
-description, images. **Never** expose `password_hash` or the account email.
+`VenueProfileResponse` (public-safe): id, venue name, contact person, phone, address fields, type,
+description, images. **Never** expose the account email, a password hash, or the owner id.
 
 The event feed should start returning the venue name and profile image so cards and the popup can
 show the real venue. That is an additive `EventResponse` change plus the join.
@@ -169,15 +208,19 @@ show the real venue. That is an additive `EventResponse` change plus the join.
 | Method | Path | Access | Notes |
 |---|---|---|---|
 | `GET` | `/api/events/{id}` | public | Needed by the edit form and by any direct link. |
-| `PATCH` | `/api/events/{id}` | `VENUE`, owner only | Partial update. |
-| `DELETE` | `/api/events/{id}` | `VENUE`, owner only | 204. Hard delete. |
-| `GET` | `/api/venues/me/events` | `VENUE` | Paged list of the venue's own events, past and future. |
+| `PATCH` | `/api/events/{id}` | `VENUE`, owner page only | Partial update. |
+| `DELETE` | `/api/events/{id}` | `VENUE`, owner page only | 204. Hard delete. |
+| `GET` | `/api/venues/{venueId}/events` | **public** | Paged list of one venue page's events, **past and future**. Owned by the event feature (`VenueEventsController`), not the venue feature. |
 
-Do **not** use `/api/events/mine` — it collides with `/api/events/{id}`.
+There is no venue-only "my events" list anymore: the page's list is public read data like the main
+feed.
 
 Rules:
 
-- Ownership check reuses the existing `requireOwner` logic in `EventService`.
+- Events belong to a venue page, not an account: the create request names the venue profile and
+  `events.venue_profile_id` is NOT NULL (V10).
+- Ownership check is `eventAccess.requireOwnerOrHide` in `EventService`; another venue's event is
+  rejected (403/404) without confirming that it exists.
 - `PATCH` validates the same rules as create: future date (relative to the new value), 1–3 unique
   genres, known city.
 - Deleting an event removes its image files from disk after the row delete commits, same
@@ -189,7 +232,7 @@ Rules:
 
 ## 5. Contact
 
-`contact_messages`
+`contact_messages` (V8)
 
 | Column | Notes |
 |---|---|
@@ -198,17 +241,21 @@ Rules:
 | `name` | NOT NULL |
 | `email` | NOT NULL |
 | `message` | TEXT, NOT NULL, length-capped |
-| `user_id` | FK `users.id`, nullable |
+| `user_id` | FK `users.id`, nullable, ON DELETE SET NULL |
 | `created_at` | NOT NULL |
 | `status` | `NEW` / `READ` / `CLOSED`, default `NEW` |
 
 `POST /api/contact`:
 
 - Public.
-- Validates category is one of the enum values, email is well formed, message within limits.
-- Stores the message. Sends nothing for now — reading it means querying the table.
+- Validates category is one of the enum values, email is well formed, message within limits
+  (5000 chars).
+- Rate-limited on two layers: `ContactRateLimiter` rejects with **429** (standard `ErrorResponse`),
+  and the nginx `limit_req` zone guards at the edge.
+- Stores the message. **After the transaction commits**, sends a best-effort notification to the
+  site inbox (`app.mail.inbox`, default `dev@lehlo.co.za`) through `MailService` /
+  `SmtpMailService`; a mail failure is logged and never changes the visitor's 201.
 - Returns 201 with a confirmation message only.
-- Rate-limited at the edge: add `/api/contact` to the existing nginx `limit_req` zone.
 
 No admin UI in MVP 2; messages are read from the database.
 
@@ -216,13 +263,22 @@ No admin UI in MVP 2; messages are read from the database.
 
 ## 6. Security configuration
 
-Add to `SecurityConfig`:
+Owned by `SecurityConfig` (rules apply in declaration order, narrower first) and `CorsConfig`:
 
-- permit `POST /api/auth/verify`, `POST /api/auth/resend`, `POST /api/contact`.
-- permit `GET /api/events/*` (single event) in addition to the collection and filters.
-- `PATCH` must be added to the CORS allowed methods — it currently allows only
-  `GET, POST, DELETE`.
-- everything under `/api/venues/**` requires an authenticated `VENUE`.
+- `/api/auth/**` is **public**; unverified accounts are rejected by the service, never by a
+  filter-chain rule.
+- Public GET: `/api/events`, `/api/events/filters`, `/api/events/*` (single event), `/api/cities`,
+  `/api/genres`, `/media/**`.
+- Public POST `/api/contact`.
+- Public GET `/api/venues/*` (single page) and `/api/venues/*/events` (page event list). `*` matches
+  exactly one segment, so `GET /api/venues` (the caller's own list) keeps the VENUE rule.
+- Event writes are VENUE-only: `POST /api/events`, `POST /api/events/*/images`,
+  `PUT /api/events/*/images/order`, `DELETE /api/events/*/images/*`, `PATCH /api/events/*`,
+  `DELETE /api/events/*`. These rules only prove the role; ownership stays in `EventService`.
+- Everything else under `/api/venues/**` requires an authenticated `VENUE`.
+- Filter-chain denials are status-only (empty-body 401/403) by design; they are not routed through
+  `GlobalExceptionHandler`.
+- CORS (`CorsConfig`) already allows `GET, POST, PATCH, PUT, DELETE` — no change needed.
 
 ---
 
@@ -233,11 +289,13 @@ Add to `SecurityConfig`:
 - Verify: valid, expired, already used, superseded.
 - Login: unverified is 403, verified returns a token.
 - Resend always 202, and does not reveal whether the account exists.
-- Venue profile: get, patch, ownership, validation.
-- Venue images: 3-image cap, wrong type, oversize, delete, prefix guard.
+- Venue profile: create, own list, public get, patch, cross-account 404 ownership, validation.
+- Venue images: 3-image cap, wrong type, oversize, delete, reorder, prefix guard.
+- Venue page events: public paged list, past and future.
 - Event get by id: 200 and 404.
 - Event patch and delete: owner only, 403 for another venue, files removed on delete.
-- Contact: each category accepted, invalid category rejected.
+- Contact: each category accepted, invalid category rejected, rate limiter 429, site-inbox
+  notification.
 - Update REST Docs for every changed endpoint.
 
 ## Out of scope

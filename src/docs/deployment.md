@@ -49,11 +49,11 @@ recommended for comfort. App and database share the box.
 | Fact | Source | Deployment impact |
 |---|---|---|
 | Spring Boot 4.1.1, Java 21 toolchain, Gradle wrapper 9.7.1 | `build.gradle` | Runtime needs a JRE 21; build with `./gradlew bootJar` |
-| Port 8080; `spring.profiles.default=dev` | `application.properties:3,10` | If `SPRING_PROFILES_ACTIVE=prod` is forgotten, the app boots on in-memory H2 and loses all data on restart |
+| Port 8080; no default profile (`ActiveProfileGuard`) | `application.properties:3`, `config/ActiveProfileGuard.java` | The app refuses to start unless `SPRING_PROFILES_ACTIVE` is set (`dev` or `prod`); a forgotten `prod` used to boot on in-memory H2 and lose all data on restart |
 | Prod requires `SPRING_DATASOURCE_URL/USERNAME/PASSWORD` | `application-prod.properties:3-5` | No defaults; boot fails if unset |
 | Production runs PostgreSQL 18.6 | live server (`SELECT version()`; Phase 3 install) | JDBC driver and Flyway are Boot-managed, so no app-side version pin |
 | `ddl-auto=validate`; schema from Flyway | `application-prod.properties:6`, `db/migration/` | Baseline V1, seed V2, email normalization V3, event-image V4, venue-profile V5, email-verification V6, event-date index V7, contact messages V8, multi-venue V9 and required venue profile V10 create/evolve the schema; Hibernate `validate` proves code/schema agreement on every boot |
-| `import.sql` is dev-only demo data | `import.sql:1-8`, `db/migration/V2__seed_reference_data.sql` | Prod reference data (4 cities, 7 genres) is seeded by Flyway V2; the demo venue/events remain dev-only. The seed inserts each event with `venue_profile_id` only (the `Event` entity maps that column, and dev schema comes from Hibernate), so no temporary column is added and `venue_id` is never written |
+| `import.sql` is dev-only demo data with date-relative event dates | `import.sql:1-23`, `db/migration/V2__seed_reference_data.sql` | Prod reference data (4 cities, 7 genres) is seeded by Flyway V2; the demo venue/events remain dev-only — no Flyway migration inserts an event, so a fresh prod feed stays empty until a venue creates one. Demo dates are computed as `DATEADD('DAY', n, CURRENT_DATE)` plus a SAST `+02:00` time suffix, so the feed never goes stale (4 past events, 26 upcoming, New Year's Eve Gala pinned to 31 December). The seed inserts each event with `venue_profile_id` only (the `Event` entity maps that column, and dev schema comes from Hibernate), so no temporary column is added and `venue_id` is never written |
 | Event images stored on local disk, max 3 per event, JPEG variants at 480/960/1600 px | `db/migration/V4__event_images.sql`, `application.properties:15-24`, `application-prod.properties:14-16` | DB stores metadata only (`object_key`, `position`, dimensions); files live under `app.media.root` — `./build/media` in dev (git-ignored), `/opt/diwakae/media` in prod — and nginx serves `/media/` from that directory |
 | Upload limits: 10 MB per file, 12 MB per request | `application.properties:15-18` | nginx keeps the 1 MB server-wide cap and raises only the image-upload location to 13m for multipart overhead |
 | Outbound mail via Apple iCloud relay (`smtp.mail.me.com:587`, STARTTLS, app-specific password) | `application-prod.properties` (`spring.mail.*`), `build.gradle` (`spring-boot-starter-mail`) | Only 587 is open outbound on this VPS; 465 and 25 are blocked, so STARTTLS submission is the single supported path. `SPRING_MAIL_USERNAME`/`SPRING_MAIL_PASSWORD` have no defaults and are required (fail-fast at boot). `mail.smtp.auth=true`, `starttls.enable=true`, and finite timeouts (5 s connect, 3 s read, 5 s write) are set because JavaMail's defaults are infinite and would pin a request thread on a dead relay |
@@ -62,7 +62,7 @@ recommended for comfort. App and database share the box.
 | Contact messages stored, never mailed as a channel | `db/migration/V8__contact_messages.sql` | MVP2 has no admin UI: read rows from `contact_messages` (indexes on `created_at`, `status`, `user_id`); `status` starts `NEW`, enforced by a check constraint along with the `category` values |
 | Email verification: `users.verified_at` starts NULL and is **not** backfilled | `db/migration/V6__email_verification.sql` | Deliberate owner decision: accounts created before V6 must re-verify via `POST /api/auth/resend` then `POST /api/auth/verify`. Do not add an `UPDATE` to "fix" it |
 | Venue profiles and images: an account may own several venue profiles, up to 3 images each | `db/migration/V5__venue_profiles.sql`, `V9__venue_profile_multi.sql`, `V10__events_require_venue_profile.sql` | V5 backfills a profile per existing `VENUE` user using `name` (email local-part when null); address fields and `venue_type` are placeholders (`''`, `'OTHER'`) until the venue edits them. V9 drops `venue_profiles_user_id_key` (the old one-profile-per-account rule) and adds the nullable, indexed `events.venue_profile_id`. V10 makes that column NOT NULL and drops `events.venue_id` with its `events_venue_id_fkey`; events now belong to a venue page only. `venue_profiles`/`venue_images` are owned by `diwakae-venue` |
-| JWT secret is a committed placeholder | `application.properties:51-52` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out |
+| JWT secret is a committed placeholder; the login pass lives 2 h | `application.properties:57-58` | Must be overridden via `APP_JWT_SECRET`; rotating it logs everyone out. Until a pass can be revoked, its 2-hour lifetime is the only bound on a stolen token |
 | CORS defaults to `http://localhost:5173`; production uses an exact allow-list | `application.properties:19-24`, `config/CorsConfig.java:29-63` | `app.cors.allowed-origins` is overridden with `CORS_ALLOWED_ORIGINS`; `app.cors.allowed-origin-patterns` is empty outside the `dev` profile, so no wildcard is used and credentials stay disabled |
 | Actuator health endpoint | `build.gradle`, `application.properties:5-6`, `SecurityConfig.java:166-172` | `GET /actuator/health` is the only public non-`/api` **API** route: nginx proxies that exact path and 404s the rest of `/actuator`; it returns only `{"status":"UP"}` (`show-details` defaults to `never`). The mail health indicator is disabled (`management.health.mail.enabled=false`, `application-prod.properties:40-44`) because it opens a real SMTP connection on every probe: a relay outage must not turn this liveness route DOWN. `/media/**` is the other public path, but it is not an API endpoint: it is static event media served directly by nginx (and by the app in dev) |
 | CI: GitHub Actions build + docs; no Dockerfile | `.github/workflows/ci.yml` | Pushes/PRs to `master` run `./gradlew clean check asciidoctor`, including `verifyBootJar` and the Testcontainers prod-parity test; the artifact is still shipped manually (Phase 8) |
@@ -421,6 +421,13 @@ SPRING_MAIL_USERNAME=<iCloud account, e.g. dev@lehlo.co.za>
 SPRING_MAIL_PASSWORD=<apple app-specific password>
 ```
 
+**`SPRING_PROFILES_ACTIVE=prod` is mandatory.** The application has no default profile: a config
+class in `co.za.diwakae.config` (`ActiveProfileGuard`) aborts startup with
+`No Spring profile is active. Set SPRING_PROFILES_ACTIVE to 'dev' or 'prod' before starting ...`
+when none is active, before the web server serves a request. Losing this line does not fall back to
+H2 any more — it stops the service, which is what `systemctl status diwakae` and the startup log
+will show.
+
 Mail notes:
 
 - The relay is the Apple iCloud custom-domain relay for `lehlo.co.za`: `smtp.mail.me.com`, port
@@ -686,6 +693,10 @@ confirms it and the dry run proves auto-renewal.
 10. `sudo reboot` -> app and database return automatically; `systemctl is-enabled diwakae` is
     `enabled`.
 11. `ss -ltnp` shows 22/80/443 exposed; Tomcat listens on 127.0.0.1 only.
+12. Profile: `journalctl -u diwakae -b | grep 'profile is active'` reports
+    `The following 1 profile is active: "prod"`. There is no dev fallback: without
+    `SPRING_PROFILES_ACTIVE` in `/etc/diwakae/diwakae.env` the app refuses to start with
+    `No Spring profile is active. Set SPRING_PROFILES_ACTIVE to 'dev' or 'prod' before starting`.
 
 ### Phase 8 — Updates and rollback
 
@@ -727,6 +738,13 @@ ssh deploy@<ip> 'sudo cp /opt/diwakae/diwakae.jar /opt/diwakae/diwakae.jar.prev 
   delete.
 - Dependency patches: Spring Boot 4.1.x, jjwt 0.12.x (Dependabot on the repository).
 - JWT secret rotation policy (rotation invalidates all outstanding tokens).
+- **Request-body ceiling.** The app refuses any non-multipart body over 64 KB with `413`, rejected
+  while the body is still streaming, before it is read in full and before deserialization
+  (`app.http.max-request-bytes`, default 65536). Photo uploads are exempt: multipart requests stay
+  bounded by `spring.servlet.multipart.*` (10 MB per file, 12 MB per request). If a future endpoint
+  needs a larger JSON body, that property is the place to change it — nginx's 1 MB
+  `client_max_body_size` is a second, separate ceiling, and the 13m image-upload location is
+  unaffected.
 
 ### Phase 10 — CI/CD
 
@@ -735,6 +753,23 @@ ssh deploy@<ip> 'sudo cp /opt/diwakae/diwakae.jar /opt/diwakae/diwakae.jar.prev 
 `./gradlew clean check asciidoctor` (test reports are uploaded on failure). GitHub's runner provides
 Docker, so the Testcontainers prod-parity test runs there; without Docker it skips automatically
 (see section 7).
+
+**Dependency hygiene in CI.**
+- An OWASP Dependency-Check scan runs on every push/PR (official `owasp/dependency-check` image,
+  pinned by digest). It fails only on **CVSS 9.0+ (critical)** findings — `--failOnCVSS 9` — so the
+  moderate/high findings that already exist do not block merges on day one; lower the threshold as
+  they are cleared. Reviewed false positives go in `config/dependency-check-suppressions.xml`,
+  which the workflow applies automatically once the file exists. The HTML report is uploaded as the
+  `dependency-check-report` artifact.
+- The scan is deliberately **not** wired into `./gradlew check`: the NVD database download stays in
+  CI, so local builds and the deploy build stay offline and fast. If you later prefer the Gradle
+  plugin (`org.owasp.dependencycheck`), keep the same CVSS threshold and suppression file.
+- The Gradle wrapper download is verified: `distributionSha256Sum` in
+  `gradle/wrapper/gradle-wrapper.properties` pins the SHA-256 of `gradle-9.7.1-bin.zip`
+  (`acd53f1e…f804d20a`, from <https://gradle.org/release-checksums/>), so a tampered or truncated
+  download fails instead of running.
+- Dependency updates: `.github/dependabot.yml` is **not in the repository yet**. Add weekly
+  `gradle` and `github-actions` updates there; the go-live checklist tracks it.
 
 Deploy automation (later): reuse the same workflow to publish `build/libs/diwakae.jar` and deploy
 with `appleboy/scp-action` + `appleboy/ssh-action` using a dedicated deploy SSH key stored in
@@ -757,7 +792,9 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
 
 - [ ] `APP_JWT_SECRET` is a real random 48-byte value, never the committed placeholder; env file
       is `chmod 600`
-- [ ] `SPRING_PROFILES_ACTIVE=prod` set (otherwise H2 silently loses data on restart)
+- [ ] `SPRING_PROFILES_ACTIVE=prod` set — **mandatory**: the app refuses to start without an active
+      profile (`ActiveProfileGuard`), so a missing value now fails the service instead of silently
+      running on H2 and losing data on restart
 - [ ] `flyway_schema_history` has 10 rows after first boot (V1 baseline, V2 seed, V3 email
       normalization, V4 event images, V5 venue profiles, V6 email verification, V7 event-date
       index, V8 contact messages, V9 multi-venue profile, V10 required venue profile); confirm with
@@ -783,9 +820,14 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
 - [ ] Frontend and API share one origin (`diwakae.com`); no `api.` DNS record; only the exact
       `/actuator/health` **API** path is public (the rest of `/actuator` returns 404), while
       `/media/` is public static media served by nginx and is not an API endpoint
-- [ ] Actuator exposes only `health`; H2 console disabled in prod
-      (`application-prod.properties:8`); note `SecurityConfig` permits `/h2-console/**` if it were
-      ever enabled — keep it disabled
+- [ ] Actuator exposes only `health`; the H2 console exists only under
+      `SPRING_PROFILES_ACTIVE=dev` (`application-dev.properties:8` enables it,
+      `application-prod.properties:8` disables it). The live filter chain carries no console rule:
+      every response gets `X-Frame-Options: DENY`, and `SAMEORIGIN` appears only in dev. In prod
+      `/h2-console/**` has no rule of its own, so it is authenticated like any other unmapped path
+      and answers **401** (not 404). Never set `spring.h2.console.enabled=true` in
+      `application-prod.properties` or a prod environment variable: the missing chain rule is
+      defence in depth, not permission to enable the console
 - [ ] nginx `limit_req` zone defined (`conf.d/diwakae-limits.conf`) and applied to `/api/auth/*`
       (brute force); server body cap stays 1m with only the image-upload route at 13m
 - [ ] `/opt/diwakae/media` exists, is owned by `diwakae:diwakae`, and `/media/` is served from it
@@ -797,6 +839,11 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
 - [ ] Best-effort file deletes understood: a failed filesystem delete is logged, the row is not
       rolled back and the API still returns 204; orphaned variants need periodic cleanup
 - [ ] No stack traces leaked on 500s (generic handler exists; Spring defaults are safe)
+- [ ] CI dependency checks live: the OWASP Dependency-Check scan is green at `--failOnCVSS 9`
+      (critical findings only) and its report artifact is uploaded; `distributionSha256Sum` is set in
+      `gradle/wrapper/gradle-wrapper.properties`, so a tampered Gradle wrapper download fails
+- [ ] `.github/dependabot.yml` added with weekly `gradle` and `github-actions` updates —
+      **outstanding**: the file is not in the repository yet, so dependency bumps are still manual
 - [ ] Daily database dump **and media archive** + offsite copy + **restore tested**
 - [ ] Uptime, disk and media-growth monitoring live
 - [ ] Smoke test: reboot recovery, register/verify/login/create event (and upload an image when
@@ -827,7 +874,9 @@ build image in CI, push to GHCR, `docker compose pull && docker compose up -d` o
   Testcontainers container and checks Flyway history (V1..V10), the event-image, venue-profile,
   email-verification and contact-message schema, the event-date index, the required
   `events.venue_profile_id`, seeded
-  cities/genres, actuator health, the H2 console being off, role-protected event creation and CORS.
+  cities/genres, actuator health, the H2 console not being served in prod, role-protected event
+  creation and CORS. The console is not part of the API surface: it belongs neither in
+  `src/docs/API.md` nor in the REST Docs snippets.
   It skips automatically when Docker is unavailable (as on a plain dev workstation) and runs on the
   Docker-enabled GitHub Actions runner via `.github/workflows/ci.yml`; `verifyBootJar` additionally
   fails the build if the deployed JAR lacks the Flyway auto-configuration or migrations.

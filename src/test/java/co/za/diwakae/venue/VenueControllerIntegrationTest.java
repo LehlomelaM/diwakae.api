@@ -19,6 +19,7 @@ import org.springframework.restdocs.RestDocumentationExtension;
 import org.springframework.restdocs.payload.FieldDescriptor;
 import org.springframework.restdocs.payload.JsonFieldType;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -62,6 +63,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
+@ActiveProfiles("dev")
 @ExtendWith(RestDocumentationExtension.class)
 class VenueControllerIntegrationTest {
 
@@ -102,7 +104,7 @@ class VenueControllerIntegrationTest {
             fieldWithPath("suburb").description("Suburb, at most 255 characters").optional().type(JsonFieldType.STRING),
             fieldWithPath("postalCode").description("Postal code, at most 16 characters").optional().type(JsonFieldType.STRING),
             fieldWithPath("venueType").description("Venue type; a `VenueType` value such as `LIVE_MUSIC_VENUE` or `OTHER`").optional().type(JsonFieldType.STRING),
-            fieldWithPath("description").description("Free-text venue description").optional().type(JsonFieldType.STRING)
+            fieldWithPath("description").description("Free-text venue description, at most 5000 characters").optional().type(JsonFieldType.STRING)
     };
 
     private static final FieldDescriptor[] VENUE_CREATE_REQUEST = new FieldDescriptor[] {
@@ -113,7 +115,7 @@ class VenueControllerIntegrationTest {
             fieldWithPath("suburb").description("Suburb, at most 255 characters").optional().type(JsonFieldType.STRING),
             fieldWithPath("postalCode").description("Postal code, at most 16 characters").optional().type(JsonFieldType.STRING),
             fieldWithPath("venueType").description("Venue type; defaults to `OTHER` when omitted").optional().type(JsonFieldType.STRING),
-            fieldWithPath("description").description("Free-text venue description").optional().type(JsonFieldType.STRING)
+            fieldWithPath("description").description("Free-text venue description, at most 5000 characters").optional().type(JsonFieldType.STRING)
     };
 
     private static final FieldDescriptor[] VENUE_IMAGE_ORDER_REQUEST = new FieldDescriptor[] {
@@ -539,6 +541,68 @@ class VenueControllerIntegrationTest {
                         .content("{\"venueName\":\"" + "x".repeat(256) + "\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(containsString("venueName")));
+    }
+
+    @Test
+    void patchVenue_rejectsADescriptionOneCharacterOverTheLimit() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+
+        mockMvc.perform(patch("/api/venues/{venueId}", profile.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"description\":\"" + "y".repeat(5001) + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").exists())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").exists())
+                .andExpect(jsonPath("$.message").value(containsString("description")))
+                .andExpect(jsonPath("$.message").value(containsString("5000")))
+                .andDo(document("venue-description-too-long",
+                        pathParameters(parameterWithName("venueId")
+                                .description("Identifier of the venue page to update")),
+                        responseFields(ERROR_RESPONSE)));
+
+        assertThat(venueProfileRepository.findById(profile.getId()))
+                .get()
+                .extracting(VenueProfile::getDescription)
+                .isEqualTo("Live music on weekends.");
+    }
+
+    @Test
+    void patchVenue_acceptsADescriptionOfExactlyFiveThousandCharacters() throws Exception {
+        User venue = venueUser();
+        VenueProfile profile = profile(venue);
+        String description = "y".repeat(5000);
+
+        mockMvc.perform(patch("/api/venues/{venueId}", profile.getId())
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"description\":\"" + description + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.description").value(description));
+
+        assertThat(venueProfileRepository.findById(profile.getId()))
+                .get()
+                .extracting(VenueProfile::getDescription)
+                .isEqualTo(description);
+    }
+
+    @Test
+    void createVenue_rejectsADescriptionOneCharacterOverTheLimit() throws Exception {
+        User venue = venueUser();
+
+        mockMvc.perform(post("/api/venues")
+                        .header(HttpHeaders.AUTHORIZATION, token(venue))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"venueName\":\"Big Description\",\"description\":\""
+                                + "y".repeat(5001) + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.message").value(containsString("description")))
+                .andExpect(jsonPath("$.message").value(containsString("5000")));
+
+        assertThat(venueProfileRepository.findByUserIdOrderByIdAsc(venue.getId())).isEmpty();
     }
 
     @Test

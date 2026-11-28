@@ -42,3 +42,32 @@ jobs:
           name: test-reports
           path: build/reports/tests
           if-no-files-found: ignore
+
+      # Dependency vulnerability scan (OWASP Dependency-Check, official image pinned by digest).
+      # Deliberately NOT wired into `check`: local builds then stay offline and fast, and the NVD
+      # database download happens here, once per CI run. `--failOnCVSS 9` fails only on critical
+      # findings (CVSS 9.0+), so pre-existing moderate/high findings do not block merges on day one;
+      # lower it as the backlog is cleared. If config/dependency-check-suppressions.xml exists it is
+      # applied automatically, so reviewed false positives can be silenced without touching this file.
+      - name: OWASP dependency vulnerability scan
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          args=(--project diwakae --scan /src --format HTML --failOnCVSS 9 --out /report)
+          if [ -n "${NVD_API_KEY:-}" ]; then args+=(--nvdApiKey "$NVD_API_KEY"); fi
+          if [ -f config/dependency-check-suppressions.xml ]; then
+            args+=(--suppression /src/config/dependency-check-suppressions.xml)
+          fi
+          docker run --rm \
+            -v "$PWD":/src \
+            -v "$PWD/reports":/report \
+            "owasp/dependency-check@sha256:0e8f69ad5b00d62000937f4e57189812343f6903d9c83ee712012d51542a020a" \
+            "${args[@]}"
+
+      - name: Upload dependency-check report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-check-report
+          path: reports
+          if-no-files-found: ignore

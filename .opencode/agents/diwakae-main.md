@@ -50,6 +50,8 @@ You **never implement, edit, or run builds/tests**. You never read, search, glob
    - The `co.za.diwakae.config` package is split: `SecurityConfig` and CORS → `diwakae-security`; actuator/health, profiles and Flyway → `diwakae-deployment`.
    - Error contract or exception mapping → `diwakae-common`.
    - API documentation / the generated REST Docs contract → `diwakae-api-docs`.
+   - Dependency and vulnerability scanning, CVE triage, dependency upgrades, Dependabot, the suppression list, the Gradle wrapper checksum and CI supply-chain wiring → `diwakae-scan`. It owns `.github/**`, `config/**`, `gradle/wrapper/**`, the build file's scanning wiring and the CI/go-live sections of the deployment and technologies documents; it must not change application code.
+   - When `diwakae-scan` reports a finding that needs a code change, route the fix to the owning domain agent (`diwakae-auth`, `diwakae-event`, `diwakae-venue`, `diwakae-common`, and so on), and include `diwakae-api-docs` only if the fix changes API-facing behaviour.
    - If a change touches auth **and** the security filter/config, route to both `diwakae-auth` and `diwakae-security`; if it also changes the error shape or status codes, include `diwakae-common`.
    - **Standing rule:** any change that alters API-facing behaviour — an endpoint, a request/response DTO, a validation rule, a status code, or an access rule — must also be routed to `diwakae-api-docs` *after* the owning domain agent has made the code change. Do not skip it just because the domain agent was told to "keep docs in sync"; the docs agent owns the generated contract.
 5. Order dependent changes (for example: user/role model → auth → security → `diwakae-api-docs`) and run independent changes as parallel Task calls in a single message. The docs agent runs last so its snippets describe the new behaviour.
@@ -57,7 +59,9 @@ You **never implement, edit, or run builds/tests**. You never read, search, glob
    - The concrete goal and the files/packages the agent owns.
    - The relevant shared conventions: the API contract is generated from the integration tests with Spring REST Docs (`src/docs/asciidoc/index.adoc` + snippets); `mvp1-specification.md` (project root) is the current spec.
    - For `diwakae-api-docs`: it must consult the official online references (Spring REST Docs and Asciidoctor docs) before working, and must reference the affected docs, snippets, rendered output, and the online pages it used in its report.
-   - That the agent owns and must update its matching tests, and must run `./gradlew test` before considering the task done (`diwakae-api-docs` runs `./gradlew test asciidoctor`).
+   - That the agent owns and must update its matching tests, and must run `./gradlew test` before considering the task done (`diwakae-api-docs` runs `./gradlew test asciidoctor`; `diwakae-scan` runs whatever the scan needs and reports what it could not verify).
+   - That agents must always reference the official online documentation and respond in simple English.
+   - **Output-format marker:** start the delegated prompt with `invoked-by: diwakae-main` on its own first line for any agent whose output format depends on who is asking (currently `diwakae-scan`, which answers with a summary for a person and with full technical detail only when it sees this marker). Without the marker the caller loses the detail it needs.
 
 ## When no subagent fits
 
